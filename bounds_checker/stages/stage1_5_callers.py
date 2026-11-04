@@ -26,6 +26,23 @@ from bounds_checker.parsers.taint_scanner import _find_guards_between, _has_size
 # Constants
 # ---------------------------------------------------------------------------
 
+# Functions whose presence in a function body indicate the function is BUILDING
+# a request (not parsing a server response).  Any finding in such a function is
+# a false positive — the taint source is a locally-constructed value that passed
+# through an endian helper, not data received from a server.
+#
+# Conservative: only add functions that are unambiguously write-side helpers
+# with no plausible use inside a response-parsing function.
+_REQUEST_BUILDER_CALLS = frozenset({
+    # SMB/CIFS request allocation
+    'smb2_plain_req_init',
+    'cifs_buf_get',
+    'cifs_small_buf_get',
+    # NFS/sunrpc XDR request encoding
+    'encode_compound_hdr',   # starts an NFSv4 compound request
+    'encode_op_hdr',         # adds an operation to an NFS4 request
+})
+
 # Node types that represent a type specifier or qualifier — not a variable name.
 _TYPE_NODE_TYPES = frozenset({
     'type_identifier', 'primitive_type', 'sized_type_specifier',
@@ -589,6 +606,22 @@ def annotate_cat_i_findings(findings, paths):
 _OMIT_FROM_SITE = frozenset({'arg_names'})   # frozensets are not JSON-safe
 
 
+def _fn_calls_request_builder(fn_body, source):
+    """
+    Return True if any call in fn_body is to a known request-builder indicator.
+
+    Walking the full body is cheap and conservative — if the function allocates
+    or initialises a request buffer, all its findings are false positives.
+    """
+    for node in _walk(fn_body):
+        if node.type != 'call_expression':
+            continue
+        fn_id = next((c for c in node.children if c.type == 'identifier'), None)
+        if fn_id and node_text(fn_id, source) in _REQUEST_BUILDER_CALLS:
+            return True
+    return False
+
+
 def annotate_findings(findings, paths):
     """
     Attach caller_context to each finding in the list, in place.
@@ -662,6 +695,9 @@ def annotate_findings(findings, paths):
         source  = fdata['source']
         fn_def  = fn_info['node']
         fn_body = fn_info['body']
+
+        if _fn_calls_request_builder(fn_body, source):
+            finding['is_request_builder'] = True
 
         if not is_static_fn(fn_def, source):
             finding['caller_context'] = {'determinable': False, 'reason': 'not-static'}
@@ -759,9 +795,18 @@ def run(cfg, run_dir, stage1_output, verbose=False):
         if f.get('category') == 'I'
         and f.get('caller_context', {}).get('all_callers_guarded')
     )
+    # Count unique functions tagged as request builders (not individual findings)
+    req_builder_fns = {
+        (f['function'], f['file'])
+        for f in findings if f.get('is_request_builder')
+    }
+    n_req_builder = len(req_builder_fns)
 
     print(f"Stage 1.5: {n_det} annotated "
           f"({n_guarded} fully guarded, {n_not_static} non-static)")
+    if n_req_builder:
+        print(f"Stage 1.5: {n_req_builder} function(s) flagged as request builders "
+              f"— will be skipped by Stage 2")
     if n_cat_i_det or n_cat_i_guarded:
         print(f"Stage 1.5 Cat I: {n_cat_i_det} caller-checked"
               f" ({n_cat_i_guarded} all-callers-guarded)")
@@ -772,6 +817,7 @@ def run(cfg, run_dir, stage1_output, verbose=False):
         'findings_annotated':          n_det,
         'all_callers_guarded':         n_guarded,
         'not_static':                  n_not_static,
+        'request_builder_fns':         n_req_builder,
         'cat_i_caller_checked':        n_cat_i_det,
         'cat_i_all_callers_guarded':   n_cat_i_guarded,
         'total_findings':              len(findings),

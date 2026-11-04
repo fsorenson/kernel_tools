@@ -259,6 +259,36 @@ def run(cfg, run_dir, stage1_output, verbose=False, debug=False, thinking_budget
         short_file = Path(filepath).name
         if fn_source is None:
             return fn_name, filepath, fn_findings, None, None
+
+        # Pre-filter: if Stage 1.5 detected this function builds requests (not
+        # parsing responses), every finding is a false positive — skip the LLM.
+        if all(f.get('is_request_builder') for f in fn_findings):
+            result = {
+                'assessment':    'false_positive',
+                'confidence':    'high',
+                'overall_notes': ('Function builds a request buffer '
+                                  '(detected request-builder call in body). '
+                                  'Taint sources are locally-constructed values, '
+                                  'not server-supplied data.'),
+                'findings': [
+                    {
+                        'finding_index':          i + 1,
+                        'taint_is_server_supplied': False,
+                        'bounds_check_present':   False,
+                        'bounds_check_sufficient': False,
+                        'smt_witness_reachable':  None,
+                        'real_bug':               False,
+                        'impact':                 '',
+                        'symptom':                '',
+                        'suggested_fix':          '',
+                        'cve_pattern':            '',
+                        'notes':                  'Auto-dismissed: request builder.',
+                    }
+                    for i in range(len(fn_findings))
+                ],
+            }
+            return fn_name, filepath, fn_findings, result, None
+
         call_site_context = _collect_call_site_context(filepath, fn_name)
         try:
             result = _analyze_fn(
@@ -317,7 +347,8 @@ def run(cfg, run_dir, stage1_output, verbose=False, debug=False, thinking_budget
                     assessment = result.get('assessment', '?')
                     conf = result.get('confidence', '?')
                     real_n = sum(1 for f in result.get('findings', []) if f.get('real_bug'))
-                    print(f"  {progress} {fn_name}() [{short_file}]{batch_tag} "
+                    auto_tag = ' [auto]' if all(f.get('is_request_builder') for f in fn_findings) else ''
+                    print(f"  {progress} {fn_name}() [{short_file}]{batch_tag}{auto_tag} "
                           f"[{assessment}, {conf}, {real_n}/{n} real]")
     finally:
         if debug_fh:
