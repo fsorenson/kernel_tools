@@ -79,7 +79,8 @@ _CONFIDENCE_ORDER = {'high': 2, 'medium': 1, 'low': 0}
 
 def _analyze_fn(client, model, fn_name, short_file, fn_source, fn_findings,
                 verbose, thinking_budget, debug_fh, debug_lock=None,
-                fn_index=None, call_site_context=None, pc_mgr=None):
+                fn_index=None, call_site_context=None, pc_mgr=None,
+                file_context=None):
     """
     Run LLM analysis for all findings in one function, splitting into batches
     of _BATCH_SIZE when needed.  Batch finding_index values are remapped to
@@ -95,7 +96,7 @@ def _analyze_fn(client, model, fn_name, short_file, fn_source, fn_findings,
         )
         prompt = _build_prompt(fn_name, short_file, fn_source, fn_findings,
                                callee_sources, guard_sources, call_site_context,
-                               guard_postconditions)
+                               guard_postconditions, file_context)
         return _call_llm(client, model, prompt, verbose,
                          n_findings=len(fn_findings),
                          thinking_budget=thinking_budget,
@@ -260,16 +261,31 @@ def run(cfg, run_dir, stage1_output, verbose=False, debug=False, thinking_budget
         if fn_source is None:
             return fn_name, filepath, fn_findings, None, None
 
-        # Pre-filter: if Stage 1.5 detected this function builds requests (not
-        # parsing responses), every finding is a false positive — skip the LLM.
-        if all(f.get('is_request_builder') for f in fn_findings):
+        # file_context from Stage 1.6 — same for all findings in this function
+        file_context = fn_findings[0].get('file_context') if fn_findings else None
+
+        # Pre-filter A: Stage 1.5 static request-builder detection.
+        # Pre-filter B: Stage 1.6 classified the whole file as a request encoder.
+        fc_encoder = (
+            file_context
+            and file_context.get('file_role') == 'request_encoder'
+            and file_context.get('confidence') == 'high'
+        )
+        if all(f.get('is_request_builder') for f in fn_findings) or fc_encoder:
+            auto_reason = (
+                file_context.get('auto_fp_reason', '')
+                if fc_encoder and file_context else
+                'Function builds a request buffer '
+                '(detected request-builder call in body). '
+                'Taint sources are locally-constructed values, '
+                'not server-supplied data.'
+            )
             result = {
                 'assessment':    'false_positive',
                 'confidence':    'high',
-                'overall_notes': ('Function builds a request buffer '
-                                  '(detected request-builder call in body). '
-                                  'Taint sources are locally-constructed values, '
-                                  'not server-supplied data.'),
+                'overall_notes': auto_reason or (
+                    'Auto-dismissed: file classified as request_encoder (high confidence).'
+                ),
                 'findings': [
                     {
                         'finding_index':          i + 1,
@@ -297,6 +313,7 @@ def run(cfg, run_dir, stage1_output, verbose=False, debug=False, thinking_budget
                 fn_index=fn_index,
                 call_site_context=call_site_context if call_site_context[0] else None,
                 pc_mgr=pc_mgr,
+                file_context=file_context,
             )
             return fn_name, filepath, fn_findings, result, None
         except Exception as exc:
@@ -347,7 +364,11 @@ def run(cfg, run_dir, stage1_output, verbose=False, debug=False, thinking_budget
                     assessment = result.get('assessment', '?')
                     conf = result.get('confidence', '?')
                     real_n = sum(1 for f in result.get('findings', []) if f.get('real_bug'))
-                    auto_tag = ' [auto]' if all(f.get('is_request_builder') for f in fn_findings) else ''
+                    auto_tag = ' [auto]' if (
+                        all(f.get('is_request_builder') for f in fn_findings)
+                        or (fn_findings[0].get('file_context', {}).get('file_role') == 'request_encoder'
+                            and fn_findings[0].get('file_context', {}).get('confidence') == 'high')
+                    ) else ''
                     print(f"  {progress} {fn_name}() [{short_file}]{batch_tag}{auto_tag} "
                           f"[{assessment}, {conf}, {real_n}/{n} real]")
     finally:
@@ -973,7 +994,7 @@ Respond only with the JSON object requested — no markdown fences, no prose.
 
 _PROMPT_TEMPLATE = """\
 ## Function: {fn_name}() in {short_file}
-
+{file_context_section}
 ```c
 {fn_source}
 ```
@@ -1416,7 +1437,7 @@ def _format_findings(findings):
 
 def _build_prompt(fn_name, short_file, fn_source, findings,
                   callee_sources=None, guard_sources=None, call_site_context=None,
-                  guard_postconditions=None):
+                  guard_postconditions=None, file_context=None):
     sections = []
 
     if call_site_context:
@@ -1480,12 +1501,27 @@ def _build_prompt(fn_name, short_file, fn_source, findings,
     def _esc(s):
         return s.replace('{', '{{').replace('}', '}}')
 
+    # File-level context from Stage 1.6 classification
+    fc_parts = []
+    if file_context:
+        role = file_context.get('file_role', '')
+        bounds = file_context.get('implicit_bounds', '')
+        proto = file_context.get('protocol_context', '')
+        if role and role != 'unknown':
+            fc_parts.append(f'\n**File context (pre-classified):** {role}')
+        if bounds:
+            fc_parts.append(f'**Implicit bounds:** {bounds}')
+        if proto:
+            fc_parts.append(f'**Protocol context:** {proto}')
+    file_context_section = ('\n' + '\n'.join(fc_parts) + '\n') if fc_parts else ''
+
     return _PROMPT_TEMPLATE.format(
         fn_name=fn_name,
         short_file=short_file,
         fn_source=_esc(fn_source),
         callee_sources_section=_esc(''.join(sections)),
         findings_text=_esc(_format_findings(findings)),
+        file_context_section=_esc(file_context_section),
     )
 
 

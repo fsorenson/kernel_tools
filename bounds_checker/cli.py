@@ -8,7 +8,8 @@ from pathlib import Path
 
 from bounds_checker.config import build_arg_parser, load_config, KNOWN_MODELS
 from bounds_checker.stages import (
-    stage1_taint_scan, stage1_7_smt, stage1_5_callers, stage2_llm_analysis,
+    stage1_taint_scan, stage1_7_smt, stage1_5_callers, stage1_6_classify,
+    stage2_llm_analysis,
 )
 
 
@@ -111,6 +112,14 @@ def main():
     if s1 and args.llm and s1.get('findings'):
         print("\n--- Stage 1.5: Caller Enumeration ---")
         stage1_5_callers.run(cfg, run_dir, s1, verbose=args.verbose)
+
+    # Stage 1.6: file-level classification — one LLM call per unique source file;
+    # injects file_role / implicit_bounds / protocol_context into each finding so
+    # Stage 2 prompts don't have to re-derive subsystem conventions per function.
+    if s1 and args.llm and s1.get('findings'):
+        print("\n--- Stage 1.6: File Classification ---")
+        stage1_6_classify.run(cfg, run_dir, s1, verbose=args.verbose,
+                              n_workers=cfg['llm'].get('workers', 4))
 
     # Stage 2: LLM analysis
     if args.llm:
