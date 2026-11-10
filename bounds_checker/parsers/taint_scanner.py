@@ -20,6 +20,7 @@ answer the question the sink asks, "guard_kind" says which way it falls short �
 see _find_guards_between.
 """
 
+import re
 from collections import namedtuple
 
 from kernel_analysis.parsers.c_parser import (
@@ -2254,6 +2255,55 @@ def _scan_body(fn_name, fn_body, source, filepath, initial_taint=None,
 # Statement types whose condition field is checked before the body executes.
 # do_statement is excluded: its condition runs AFTER the first body iteration,
 # so it does not guard reads that happen at the top of the body.
+# Substrings that mark a variable name as a "size/length" value.
+# Used to identify the length-variable side of a named-constant guard comparison.
+_SIZE_VAR_WORDS = frozenset({'len', 'length', 'size', 'sz', 'count', 'cnt'})
+
+# Comparison operators that establish a bound.
+_CMP_OPS = frozenset({'<', '<=', '>', '>='})
+
+
+def _condition_has_named_size_guard(cond, source):
+    """
+    True if `cond` contains a relational comparison between a size/length-
+    looking variable and a named constant identifier (not sizeof, not a
+    numeric literal).
+
+    This covers patterns like `if (skb->len < HCI_CC_READ_BD_ADDR_SIZE)` or
+    `if (recv_len < MY_STRUCT_MIN_SIZE)` where the constant is defined in a
+    header the parser never sees.  The check is conservative — it credits any
+    such comparison regardless of the constant's actual numeric value; Stage 2
+    verifies sufficiency.
+
+    "Size/length-looking" is determined by the last identifier component of the
+    variable text: `skb->len` → `len` (hit), `remaining_bytes` → no (miss).
+    """
+    for n in _walk(cond):
+        if n.type != 'binary_expression':
+            continue
+        op_node = n.child_by_field_name('operator')
+        if op_node is None or node_text(op_node, source) not in _CMP_OPS:
+            continue
+        left = n.child_by_field_name('left')
+        right = n.child_by_field_name('right')
+        if left is None or right is None:
+            continue
+        for size_side, const_side in ((left, right), (right, left)):
+            if size_side.type not in ('identifier', 'field_expression',
+                                      'pointer_expression'):
+                continue
+            # Last component of the variable name must look like a size/length.
+            size_text = node_text(size_side, source)
+            last_part = re.split(r'[->.]+', size_text)[-1].strip().lower()
+            if not any(word in last_part for word in _SIZE_VAR_WORDS):
+                continue
+            # Constant side must be a bare identifier (not a numeric literal,
+            # not sizeof — those are handled by Path 1 above).
+            if const_side.type == 'identifier':
+                return True
+    return False
+
+
 _GUARD_STMT_TYPES = frozenset({'if_statement', 'while_statement', 'for_statement'})
 
 # Macro/function calls used as standalone expression statements (not inside an
@@ -2333,6 +2383,12 @@ def _has_sizeof_guard(fn_body, ptr_var, struct_type, before_line, source,
                 for n in _walk(cond):
                     if n.type == 'sizeof_expression' and _sizeof_matches(n):
                         return True
+                # Path 1b: named-constant guard — `if (recv_len < MY_STRUCT_SIZE)`.
+                # Named size constants (defined in headers, invisible to the
+                # tree-sitter parse of this file) are credited conservatively.
+                # Stage 2 verifies whether the constant is actually large enough.
+                if _condition_has_named_size_guard(cond, source):
+                    return True
 
         # Path 2: standalone guard macro call with sizeof in its arguments
         # (e.g. ceph_decode_need(&p, end, sizeof(*hdr), bad)).

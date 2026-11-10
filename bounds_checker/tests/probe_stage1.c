@@ -532,6 +532,19 @@ void *fp_provenance_local_struct(struct local_state *s)
 /* ── Category I: struct field read before sizeof header size check ── */
 
 /*
+ * Named-constant guard: recv_len is compared against a named constant
+ * (MY_STRUCT_MIN_SIZE) rather than sizeof().  _has_sizeof_guard should
+ * credit this conservatively — Stage 2 verifies the constant's value.
+ */
+#define MY_STRUCT_MIN_SIZE 80  /* matches sizeof(smb2_read_rsp) */
+int guarded_I_named_constant(struct smb2_read_rsp *rsp, u32 recv_len)
+{
+	if (recv_len < MY_STRUCT_MIN_SIZE)
+		return -1;
+	return rsp->DataOffset;   /* guarded by named-constant check */
+}
+
+/*
  * Bug: first field access on smb2_read_rsp before any sizeof check.
  * The buffer may be shorter than the struct; reading DataOffset is an OOB read.
  * Value is returned (not used in a sink) so this is a pure Cat I finding.

@@ -3,7 +3,8 @@
 Static bounds/data-validation checker for Linux kernel C. Four-stage pipeline:
 
 - **Stage 1** (`parsers/taint_scanner.py`, `parsers/cross_function.py`): per-function taint scanner + one-hop cross-function pass
-- **Stage 1.5** (`stages/stage1_5_callers.py`): caller enumeration — annotates findings in static functions with per-call-site guard detection; now includes Cat I-specific sizeof-guard check
+- **Stage 1.5** (`stages/stage1_5_callers.py`): caller enumeration + request-builder static filter (`_REQUEST_BUILDER_CALLS`)
+- **Stage 1.6** (`stages/stage1_6_classify.py`): one LLM call per unique source file — classifies role (decoder/encoder/mixed), injects implicit_bounds and protocol_context into Stage 2 prompts; auto-dismisses pure `request_encoder` files
 - **Stage 1.7** (`smt/`): Z3 SMT refinement using bitvector arithmetic
 - **Stage 2** (`stages/stage2_llm_analysis.py`): LLM adjudication per function (15 numbered prompt items + 2a–2e sub-checks)
 
@@ -45,7 +46,7 @@ Full category taxonomy, SMT properties, and Stage 2 prompt items: `bc_category_r
 ## Known guard gaps (not yet implemented)
 
 - **`_find_guards_between` (Cat B/C/E taint values)**: now supports `while_statement` and `for_statement` as guards when the sink is inside the loop body; `do_statement` excluded (condition runs after body).
-- **Named-constant guards**: `if (skb->len < VENDOR_CAPA_BASE_SIZE)` — constant value not checked against struct size; blocks Bluetooth HCI activation.
+- **Named-constant guards**: `if (skb->len < VENDOR_CAPA_BASE_SIZE)` — now credited conservatively by `_condition_has_named_size_guard`; Stage 2 verifies sufficiency. The constant's numeric value is not resolved (requires following header includes — out of scope).
 - **Macro-wrapped guards in taint path**: `_has_sizeof_guard` recognises `ceph_decode_need`; taint categories (`_find_guards_between`) do not.
 
 ## Active next steps
@@ -54,17 +55,25 @@ Full category taxonomy, SMT properties, and Stage 2 prompt items: `bc_category_r
 2. **Named-constant guard recognition** — prerequisite for Bluetooth HCI YAML activation; options: (a) constant propagation from `preproc_def` nodes, (b) heuristic `if (len_var < CONSTANT)` credited conservatively.
 3. **Bluetooth HCI YAML** — audit which HCI event structs are receive-only (never sent); then add `bluetooth_hci.yaml`. Blocked on #2 or careful per-type audit.
 4. **Wider G3 scan** — G3 finds 0 in fs/smb; try `--categories G3` on drivers/gpu/drm or net/.
+5. **Timing output** — per-stage runtime in `[HH:]MM:SS.nnn` format printed at stage completion; also consider a live elapsed-time display while a stage is running. Decide on approach when reaching this item.
 
 ## Constraints
 
 - Do NOT commit or push unless explicitly asked
 - Git commits: `Co-Authored-By: Claude Sonnet 4.6 (1M context) <noreply@anthropic.com>`
 - Update `bc_category_review_brief.md` whenever categories, SMT properties, or Stage 2 prompt items change
-- Test suite: `python3 tests/run_all.py` — excludes Stage 2 (API cost); 58/58 Stage 1 tests currently
+- Test suite: `python3 tests/run_all.py` — excludes Stage 2 (API cost); 59/59 Stage 1 tests currently
 - Config: `bc_config.yaml` in project root; output: `bc_runs/`
 
 ## Recently completed
 
+- **Stage 1.6 file classification** — `stages/stage1_6_classify.py`; one LLM call per unique source file; injects `implicit_bounds`/`protocol_context` into Stage 2 prompts; auto-dismisses pure request-encoder files. Uses `llm.classify_model` (falls back to `llm.model`).
+- **Stage 2 request-builder pre-filter** — `_REQUEST_BUILDER_CALLS` frozenset in Stage 1.5; `_fn_calls_request_builder()` tags each finding's function; Stage 2 `_work()` auto-dismisses without LLM call. 23/122 functions in smb2pdu.c caught.
+- **Stage 2 file-context injection** — `file_context_section` added to `_PROMPT_TEMPLATE`; file role, implicit bounds, protocol context prepended to each Stage 2 prompt.
+- **Taint source expansion** — added: `be32_to_cpup`/`le32_to_cpup` family (NFS XDR, 102 uses in nfs4xdr.c); `__le*_to_cpu`/`__be*_to_cpu` double-underscore variants (Bluetooth); `je16_to_cpu`/`je32_to_cpu` (JFFS2); `fs16/32/64_to_cpu` (BeFS); `ceph_decode_8/16/32/64` (Ceph).
+- **Taint-source survey tool** — `tools/survey_taint_sources.py`; scans any path for call-return patterns not in TAINT_SOURCES; ranked by frequency.
+- **`--categories all`** — `parse_categories('all')` expands to every valid category; case-insensitive.
+- **Report directory consolidation** — sort key changed to `(dir, filepath, fn_name)`; each directory section now appears exactly once.
 - **`_find_guards_between` while/for** — `while_statement`/`for_statement` conditions now guard sinks inside the loop body (Cat B/C/E/F); do-while excluded; 3 new test cases; 58/58.
 - **Cat I caller enumeration (Stage 1.5)** — `annotate_cat_i_findings()`: static functions with parameter-based Cat I findings get caller_context with sizeof-guard check at each call site; `not-parameter` labels direct receivers; 1 finding auto-dismissed in fs/smb/client (`cifs_fill_dirent_posix`).
 - **Macro guard recognition** — `_SIZEOF_GUARD_CALLS` + second walk in `_has_sizeof_guard` for standalone macro calls (`ceph_decode_need`); Ceph types enabled in `ceph.yaml`; 55/55 tests.

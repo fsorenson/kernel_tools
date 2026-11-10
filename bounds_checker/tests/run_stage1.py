@@ -130,6 +130,10 @@ EXPECTED = {
     # the loop body; the while condition does NOT guard it.
     'bug_B_while_notbody':           {'cat': 'B', 'guarded': False},
 
+    # ── Category I: named-constant guard ────────────────────────────────────
+    # recv_len < MY_STRUCT_MIN_SIZE (identifier, not sizeof) — credited conservatively.
+    'guarded_I_named_constant':     {'cat': 'I', 'guarded': True},
+
     # ── Category I: field read before sizeof header check (alias Step 3) ──
     # First field access before sizeof guard — Cat I unguarded.
     'bug_I_field_before_sizeof':    {'cat': 'I', 'guarded': False},
