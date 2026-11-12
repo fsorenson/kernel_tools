@@ -720,6 +720,24 @@ int guarded_I_alias_via_assignment(char *buf, u32 recv_len)
 
 /* ── while/for loop conditions as taint-value guards (Cat B/C/E/F) ── */
 
+/* ── Output-parameter taint (ceph_decode_*_safe / xdr_stream_decode_u*) ── */
+
+/*
+ * ceph_decode_32_safe(p, end, count, bad) writes count via macro — not a
+ * return value.  count is server-supplied and must be tracked as tainted.
+ * The scanner detects the output variable from _OUTPUT_TAINT_CALLS.
+ */
+#define ceph_decode_32_safe(p, end, v, bad)  \
+	do { ceph_decode_need(p, end, 4, bad); (v) = le32_to_cpu(*(__le32 *)*(p)); *(p) += 4; } while (0)
+
+void *bug_B_output_param_taint(void **p, void *end)
+{
+	u32 count;
+bad:
+	ceph_decode_32_safe(p, end, count, bad);
+	return kmalloc(count * sizeof(struct entry), GFP_KERNEL);
+}
+
 /*
  * while condition bounds count before the kmalloc inside the body.
  * Every iteration enters the body only if count < 64.

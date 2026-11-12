@@ -65,6 +65,28 @@ TAINT_SOURCES = frozenset({
     'ceph_decode_8', 'ceph_decode_16', 'ceph_decode_32', 'ceph_decode_64',
 })
 
+# Output-parameter taint sources: standalone calls that deliver tainted data
+# via an argument rather than a return value.
+#
+# Format: {function_name: (arg_index, bit_width)}
+#   arg_index — 0-based index of the output argument
+#   bit_width — natural width of the tainted value, or None if unknown
+#
+# Two argument styles are handled automatically:
+#   plain identifier  ceph_decode_32_safe(p, end, v, bad)  → arg[2] = v
+#   address-of       xdr_stream_decode_u32(xdr, &count)   → arg[1] = &count → 'count'
+_OUTPUT_TAINT_CALLS = {
+    # Ceph bounds-checked decode macros (p, end, v, bad) — arg 2 = output var
+    'ceph_decode_8_safe':  (2,  8),
+    'ceph_decode_16_safe': (2, 16),
+    'ceph_decode_32_safe': (2, 32),
+    'ceph_decode_64_safe': (2, 64),
+    # NFS/sunrpc XDR stream helpers (xdr, &var) — arg 1 = output pointer
+    'xdr_stream_decode_u32': (1, 32),
+    'xdr_stream_decode_u64': (1, 64),
+    'xdr_stream_decode_u16': (1, 16),
+}
+
 # Maps each taint source to its natural return-value bit width.
 # Used by Category H to detect when a wide server-supplied value is stored
 # in a narrower integer type (silent truncation).
@@ -1756,6 +1778,32 @@ def _scan_body(fn_name, fn_body, source, filepath, initial_taint=None,
             callee = node_text(fn_id, source)
             args = _arg_nodes(node)
             call_line = node.start_point[0] + 1
+
+            # ── Output-parameter taint sources ──
+            # Calls like ceph_decode_32_safe(p, end, v, bad) or
+            # xdr_stream_decode_u32(xdr, &count) deliver tainted data via an
+            # argument, not via their return value.  Extract the output variable
+            # name and add it to the taint set.
+            out_spec = _OUTPUT_TAINT_CALLS.get(callee)
+            if out_spec is not None:
+                out_idx, out_width = out_spec
+                if out_idx < len(args):
+                    out_arg = args[out_idx]
+                    # Strip address-of (&var → var) for pointer-output style.
+                    if (out_arg.type == 'pointer_expression'
+                            and out_arg.children
+                            and out_arg.children[0].type == '&'):
+                        out_arg = next((c for c in out_arg.children
+                                        if c.type == 'identifier'), None)
+                    if out_arg is not None and out_arg.type == 'identifier':
+                        out_var = node_text(out_arg, source)
+                        tainted[out_var] = {
+                            'source_fn': callee,
+                            'line':      call_line,
+                            'kind':      'value',
+                            'width':     out_width,
+                        }
+                        killed.pop(out_var, None)
 
             # Emit call event for any call with tainted arguments; used by
             # cross-function Phase 2 to match against param_sink_map.

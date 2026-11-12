@@ -121,6 +121,11 @@ EXPECTED = {
     # standalone guard macro (ceph_decode_need style) with sizeof in args.
     'guarded_I_macro_guard':         {'cat': 'I', 'guarded': True},
 
+    # ── Output-parameter taint (ceph_decode_*_safe / xdr_stream_decode_u*) ──
+    # ceph_decode_32_safe writes the decoded value via the third argument.
+    # The scanner must track that variable as tainted.
+    'bug_B_output_param_taint':      {'cat': 'B', 'guarded': False},
+
     # ── while/for loop conditions as taint-value guards (Cat B/C/E/F) ───────
     # while (count < 64) { kmalloc(count * size) } — body is guarded.
     'guarded_B_while_bounded':       {'cat': 'B', 'guarded': True},
