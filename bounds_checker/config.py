@@ -212,5 +212,8 @@ Examples:
                         + _cat_help_suffix)
     p.add_argument('--debug', action='store_true',
                    help='Write full LLM prompts and responses to stage2_llm_analysis.debug')
+    p.add_argument('--progress', '-p', action='store_true',
+                   help='Show a live elapsed-time counter on stderr while each stage runs '
+                        '(useful when stages are silent for long periods)')
     p.add_argument('--verbose', '-v', action='store_true')
     return p

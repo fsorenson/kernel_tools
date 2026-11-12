@@ -1,0 +1,45 @@
+# Bluetooth HCI receive-only structs
+#
+# These are structures the kernel receives FROM the Bluetooth controller; the
+# host (kernel) never sends them.  Field values are therefore controller-
+# supplied and treated as untrusted input for Cat I and provenance-based taint.
+#
+# SCOPE NOTES
+# -----------
+# Only structs used in DIRECT-RECEIVER contexts are listed here.  The HCI
+# command-complete (CC) and event dispatch tables in hci_event.c invoke
+# handler functions through function pointers after size-validating the skb
+# in hci_cc_func() / hci_ev_func().  Those sub-handlers receive a pre-
+# validated `void *data` parameter — adding their struct types (hci_ev_*,
+# hci_rp_*) to this table would flood with dispatcher false positives.
+#
+# hci_codec.c uses a synchronous __hci_cmd_sync_sk() pattern where the
+# function itself directly validates and casts skb->data; those direct
+# receivers ARE appropriate to list here.
+#
+# Named-constant guard note: some Bluetooth size checks use named constants
+# (e.g., HCI_CC_SOMETHING_SIZE) rather than sizeof().  _has_sizeof_guard's
+# Path 1b (named-constant) handles these conservatively.
+
+protocol: Bluetooth_HCI
+subsystem: net/bluetooth
+
+response_structs:
+  # Top-level HCI event header — parsed in hci_event_packet() which has an
+  # explicit sizeof(*hdr) guard before the first field read.
+  hci_event_hdr:              2    # __u8 evt + __u8 plen
+
+  # Codec capability reply structs — used in hci_codec.c direct-receiver
+  # functions (hci_read_codec_capabilities, hci_read_supported_codecs).
+  # Each function validates skb->len >= sizeof(*rp) before the cast.
+  hci_rp_read_local_codec_caps:          2    # __u8 status + __u8 num_caps
+  hci_rp_read_local_supported_codecs:    1    # __u8 status (variable-length follows)
+  hci_rp_read_local_supported_codecs_v2: 1    # __u8 status (variable-length follows)
+
+  # Per-element capability struct inside codec loops.
+  # Validated per-iteration with skb->len >= sizeof(*caps) before cast.
+  hci_codec_caps:             1    # __u8 len (flexible array follows)
+
+dual_use_sizes: {}
+
+dual_use: []

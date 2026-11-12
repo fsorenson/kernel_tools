@@ -53,9 +53,9 @@ Full category taxonomy, SMT properties, and Stage 2 prompt items: `bc_category_r
 
 1. ~~**`_find_guards_between` while/for extension**~~ — **done**; 58/58 tests.
 2. **Named-constant guard recognition** — prerequisite for Bluetooth HCI YAML activation; options: (a) constant propagation from `preproc_def` nodes, (b) heuristic `if (len_var < CONSTANT)` credited conservatively.
-3. **Bluetooth HCI YAML** — audit which HCI event structs are receive-only (never sent); then add `bluetooth_hci.yaml`. Blocked on #2 or careful per-type audit.
+3. ~~**Bluetooth HCI YAML**~~ — **done**; `data/wire_structs/bluetooth_hci.yaml` added. Covers direct-receiver structs in `hci_codec.c` and `hci_event_hdr`. Dispatch-table sub-handler structs (`hci_ev_*`, `hci_rp_*`) intentionally excluded to avoid FP flooding — those are pre-validated by `hci_cc_func`.
 4. **Wider G3 scan** — G3 finds 0 in fs/smb; try `--categories G3` on drivers/gpu/drm or net/.
-5. **Timing output** — per-stage runtime in `[HH:]MM:SS.nnn` format printed at stage completion; also consider a live elapsed-time display while a stage is running. Decide on approach when reaching this item.
+5. ~~**Timing output**~~ — **done**. Per-stage `→ Stage N done in M:SS` always printed. `--progress` / `-p` flag enables a live `MM:SS elapsed...` counter on stderr (background thread, `\r` in-place update, only when stderr is a TTY).
 
 ## Constraints
 

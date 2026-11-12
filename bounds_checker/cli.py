@@ -3,8 +3,75 @@
 import argparse
 import json
 import sys
+import threading
+import time
 from datetime import datetime
 from pathlib import Path
+
+
+# ---------------------------------------------------------------------------
+# Timing helpers
+# ---------------------------------------------------------------------------
+
+def _fmt_duration(secs):
+    """Format a duration in seconds as [H:]M:SS.s"""
+    tenths = int(secs * 10)
+    s = tenths % 600 // 10
+    m = tenths // 600 % 60
+    h = tenths // 36000
+    if h:
+        return f'{h}:{m:02d}:{s:02d}'
+    elif m:
+        return f'{m}:{s:02d}'
+    else:
+        return f'{secs:.1f}s'
+
+
+class ProgressTimer:
+    """
+    Context manager that prints a live elapsed-time line to stderr once per
+    second while the block executes.  Only activates when stderr is a TTY and
+    ``enabled`` is True; otherwise it is a no-op.
+
+    The live line uses \\r so it stays on a single row and does not scroll the
+    terminal.  It is cleared (and a stage-duration summary printed to stdout)
+    when the block exits.
+    """
+
+    def __init__(self, label, enabled=True):
+        self._label   = label
+        self._start   = time.monotonic()
+        self._stop    = threading.Event()
+        self._enabled = enabled and sys.stderr.isatty()
+        self._thread  = threading.Thread(target=self._run, daemon=True)
+
+    def __enter__(self):
+        if self._enabled:
+            self._thread.start()
+        return self
+
+    def __exit__(self, *_):
+        self._stop.set()
+        if self._thread.is_alive():
+            self._thread.join()
+        if self._enabled:
+            # Erase the progress line before returning control to caller.
+            print(f'\r{" " * 70}\r', end='', flush=True, file=sys.stderr)
+
+    def elapsed(self):
+        return time.monotonic() - self._start
+
+    def _run(self):
+        while not self._stop.wait(1.0):
+            secs = time.monotonic() - self._start
+            m, s = divmod(int(secs), 60)
+            h, m = divmod(m, 60)
+            if h:
+                t = f'{h}:{m:02d}:{s:02d}'
+            else:
+                t = f'{m:02d}:{s:02d}'
+            print(f'\r  {self._label}: {t} elapsed...',
+                  end='', flush=True, file=sys.stderr)
 
 from bounds_checker.config import build_arg_parser, load_config, KNOWN_MODELS
 from bounds_checker.stages import (
@@ -89,50 +156,59 @@ def main():
     print(f"Scan targets:  {', '.join(all_targets)}")
     print(f"Categories:    {', '.join(cfg['categories'])}")
 
-    # Stage 1: taint scan (Categories A, B, C)
+    progress = getattr(args, 'progress', False)
+
+    def _stage(label, fn, *a, **kw):
+        """Run fn(*a, **kw) with a live progress timer and per-stage timing."""
+        t0 = time.monotonic()
+        with ProgressTimer(label, enabled=progress):
+            result = fn(*a, **kw)
+        print(f"  → {label} done in {_fmt_duration(time.monotonic() - t0)}")
+        return result
+
+    # Stage 1: taint scan
     cats = set(cfg['categories'])
     _TAINT_CATS = {'A', 'B', 'C', 'D', 'E', 'F', 'G1', 'G2', 'G3', 'H', 'I', 'L'}
     if cats & _TAINT_CATS:
         active = ', '.join(sorted(cats & _TAINT_CATS))
         print(f"\n--- Stage 1: Taint Scanner (Cat {active}) ---")
-        s1 = stage1_taint_scan.run(cfg, run_dir, verbose=args.verbose,
-                                   write_report=not cfg['smt']['enabled'])
+        s1 = _stage('Stage 1', stage1_taint_scan.run,
+                    cfg, run_dir, verbose=args.verbose,
+                    write_report=not cfg['smt']['enabled'])
     else:
         s1 = None
 
-    # Stage 1.7: SMT refinement — retires what a solver can prove safe and
-    # attaches a counterexample to the rest.
+    # Stage 1.7: SMT refinement
     if s1 and cfg['smt']['enabled']:
         print("\n--- Stage 1.7: SMT Refinement ---")
-        stage1_7_smt.run(cfg, run_dir, s1, verbose=args.verbose,
-                         n_workers=cfg['smt'].get('workers', 8))
+        _stage('Stage 1.7', stage1_7_smt.run,
+               cfg, run_dir, s1, verbose=args.verbose,
+               n_workers=cfg['smt'].get('workers', 8))
 
-    # Stage 1.5: caller enumeration — annotates each finding with caller_context
-    # before Stage 2 sees it.  Only useful when Stage 2 will run.
+    # Stage 1.5: caller enumeration
     if s1 and args.llm and s1.get('findings'):
         print("\n--- Stage 1.5: Caller Enumeration ---")
-        stage1_5_callers.run(cfg, run_dir, s1, verbose=args.verbose)
+        _stage('Stage 1.5', stage1_5_callers.run,
+               cfg, run_dir, s1, verbose=args.verbose)
 
-    # Stage 1.6: file-level classification — one LLM call per unique source file;
-    # injects file_role / implicit_bounds / protocol_context into each finding so
-    # Stage 2 prompts don't have to re-derive subsystem conventions per function.
+    # Stage 1.6: file-level classification
     if s1 and args.llm and s1.get('findings'):
         print("\n--- Stage 1.6: File Classification ---")
-        stage1_6_classify.run(cfg, run_dir, s1, verbose=args.verbose,
-                              n_workers=cfg['llm'].get('workers', 4))
+        _stage('Stage 1.6', stage1_6_classify.run,
+               cfg, run_dir, s1, verbose=args.verbose,
+               n_workers=cfg['llm'].get('workers', 4))
 
     # Stage 2: LLM analysis
     if args.llm:
         print("\n--- Stage 2: LLM Analysis ---")
         if s1:
             cfg['llm']['enabled'] = True
-            stage2_llm_analysis.run(
-                cfg, run_dir, s1,
-                verbose=args.verbose,
-                debug=args.debug,
-                thinking_budget=args.thinking,
-                n_workers=cfg['llm'].get('workers', 4),
-            )
+            _stage('Stage 2', stage2_llm_analysis.run,
+                   cfg, run_dir, s1,
+                   verbose=args.verbose,
+                   debug=args.debug,
+                   thinking_budget=args.thinking,
+                   n_workers=cfg['llm'].get('workers', 4))
         else:
             print("  Skipped — no Stage 1 findings.")
 
