@@ -847,6 +847,19 @@ def _scalar_ptr_params(fn_body, source):
             result.add(var_name)
     return result
 
+def _enclosing_loop(node, fn_body):
+    """
+    Return the nearest enclosing while/for/do_statement ancestor of `node`,
+    or None if `node` is not inside any loop within `fn_body`.
+    """
+    n = node.parent
+    while n is not None and n.id != fn_body.id:
+        if n.type in ('while_statement', 'for_statement', 'do_statement'):
+            return n
+        n = n.parent
+    return None
+
+
 # Guard macros that are called as standalone expression statements (not inside
 # an if_statement condition) and implicitly bound one of their arguments from
 # above by checking that it fits within a buffer before an error exit.
@@ -1944,6 +1957,44 @@ def _scan_body(fn_name, fn_body, source, filepath, initial_taint=None,
                             'possibly_guarded': guarded_h.found,
                             'guard_kind':       guarded_h.kind,
                             'reason':          reason_h,
+                        })
+
+                # ── Category K: tainted step in loop advancement ──
+                # `offset += tainted_len` inside a loop — if tainted_len is
+                # zero the loop never terminates (soft lockup / DoS).
+                # Only fires for `+=` (not `-=`, `*=`), only inside loops.
+                if is_merge and assign_op == '+=' and lhs_var is not None:
+                    if _enclosing_loop(node, fn_body) is not None:
+                        k_line    = node.start_point[0] + 1
+                        taint_ln_k = tainted[ref]['line']
+                        guard_k = _find_guards_between(
+                            fn_body, {ref}, taint_ln_k, k_line, source,
+                        ) if taint_ln_k < k_line else _NO_GUARD
+                        src_fn_k = tainted[ref]['source_fn']
+                        findings.append({
+                            'function':        fn_name,
+                            'file':            str(filepath),
+                            'category':        'K',
+                            'severity':        'medium',
+                            'taint_source_fn': src_fn_k,
+                            'tainted_var':     ref,
+                            'taint_line':      taint_ln_k,
+                            'taint_snippet':   get_source_line(source, taint_ln_k),
+                            'sink_fn':         'loop_advance',
+                            'sink_line':       k_line,
+                            'sink_lines':      [k_line],
+                            'sink_snippet':    get_source_line(source, k_line),
+                            'sink_arg_index':  0,
+                            'sink_arg_role':   'loop_step',
+                            'possibly_guarded': guard_k.found,
+                            'guard_kind':       guard_k.kind,
+                            'propagation':     'intra',
+                            'reason':          (
+                                f"server-supplied value {ref!r} (from "
+                                f"{src_fn_k}()) used as loop step in "
+                                f"`{lhs_var} += {ref}` — if the server sends "
+                                f"zero the loop never advances (soft lockup)"
+                            ),
                         })
 
         # ── Sink / call site ──

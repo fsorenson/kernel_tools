@@ -121,6 +121,12 @@ EXPECTED = {
     # standalone guard macro (ceph_decode_need style) with sizeof in args.
     'guarded_I_macro_guard':         {'cat': 'I', 'guarded': True},
 
+    # ── Category K: zero server-step causes infinite loop ───────────────────
+    # `ptr += le16_to_cpu(...)` inside while — no lower-bound guard.
+    'bug_K_zero_step':               {'cat': 'K', 'guarded': False},
+    # `len < 1` before the advancement — lower bound established.
+    'guarded_K_zero_step':           {'cat': 'K', 'guarded': True},
+
     # ── Category J: server-supplied count → scalar output pointer parameter ──
     # *nbytes = le32_to_cpu(...) with no guard.
     'bug_J_unguarded_output':        {'cat': 'J', 'guarded': False},

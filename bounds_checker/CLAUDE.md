@@ -39,7 +39,7 @@ Full category taxonomy, SMT properties, and Stage 2 prompt items: `bc_category_r
 | **G3 (per-field coverage)** — currently struct-level infoleak only | Field-definition parsing needed |
 | **Category I (multi-cast / Gap P)** — different-type alias of same buffer | **Done** — implemented in alias Step 5 (`guarded_I_cross_type_larger_guard` / `bug_I_cross_type_smaller_guard` tests pass). CLAUDE.md deferred entry was stale. |
 | **Category J** — server-supplied count → scalar output pointer parameter | **Done** — fires when `*scalar_param = tainted_value` for parameters identified as `unsigned int *`, `u32 *`, etc. from the function signature. Guard check via `_find_guards_between`. 63/63 tests. |
-| **Category K** — zero-length TLV / infinite loop (DoS) | Scope decision first |
+| **Category K** — zero-length TLV / infinite loop (DoS) | **Done** — fires when tainted `+=` step is inside a loop without lower-bound guard. `_enclosing_loop()` helper. 65/65 tests. |
 | **Category M** — `%s` over-read via printk/cifs_dbg | Format string parser |
 | **L3** — allocation-formula vs write-formula mismatch | Cross-call-boundary analysis |
 
@@ -62,7 +62,7 @@ Full category taxonomy, SMT properties, and Stage 2 prompt items: `bc_category_r
 - Do NOT commit or push unless explicitly asked
 - Git commits: `Co-Authored-By: Claude Sonnet 4.6 (1M context) <noreply@anthropic.com>`
 - Update `bc_category_review_brief.md` whenever categories, SMT properties, or Stage 2 prompt items change
-- Test suite: `python3 tests/run_all.py` — excludes Stage 2 (API cost); 63/63 Stage 1 tests currently
+- Test suite: `python3 tests/run_all.py` — excludes Stage 2 (API cost); 65/65 Stage 1 tests currently
 - Config: `bc_config.yaml` in project root; output: `bc_runs/`
 
 ## Recently completed

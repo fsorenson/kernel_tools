@@ -718,6 +718,38 @@ int guarded_I_alias_via_assignment(char *buf, u32 recv_len)
 	return err->ErrorContextCount;   /* guarded via assignment-tracked alias */
 }
 
+/* ── Category K: server-supplied loop step — zero step causes infinite loop ── */
+
+/*
+ * Bug: len is from the server and used as the while loop advancement.
+ * If the server sends len=0 the loop never terminates (soft lockup).
+ */
+void bug_K_zero_step(struct pkt *p)
+{
+	u8 *ptr = (u8 *)p;
+	u8 *end = ptr + 256;
+	while (ptr < end) {
+		u16 len = le16_to_cpu(*(u16 *)ptr);   /* server-supplied step */
+		ptr += len;                            /* Cat K: zero step = infinite */
+	}
+}
+
+/*
+ * Guarded: len is validated against zero before the advancement.
+ * The lower-bound check if (!len) prevents the infinite loop case.
+ */
+void guarded_K_zero_step(struct pkt *p)
+{
+	u8 *ptr = (u8 *)p;
+	u8 *end = ptr + 256;
+	while (ptr < end) {
+		u16 len = le16_to_cpu(*(u16 *)ptr);   /* server-supplied step */
+		if (len < 1)
+			break;                             /* guard: rejects zero step */
+		ptr += len;
+	}
+}
+
 /* ── Category J: server-supplied count → scalar output pointer parameter ── */
 
 /*
