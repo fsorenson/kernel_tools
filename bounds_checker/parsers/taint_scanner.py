@@ -791,6 +791,19 @@ _GUARDED  = Guard(True, 'bounded')
 _CEILING_MACROS = frozenset({'min', 'min_t', 'clamp', 'clamp_val', 'clamp_t'})
 _CLAMP_MACROS   = frozenset({'clamp', 'clamp_val', 'clamp_t'})
 
+# Guard macros that are called as standalone expression statements (not inside
+# an if_statement condition) and implicitly bound one of their arguments from
+# above by checking that it fits within a buffer before an error exit.
+#
+# Maps macro name → 0-based index of the size/count argument that gets bounded.
+#
+# Example — Ceph: ceph_decode_need(&p, end, n, bad)
+#   expands to `if (!ceph_has_room(p, end, n)) goto bad;`
+#   fall-through guarantees n <= remaining buffer bytes → upper bound on n.
+_TAINT_GUARD_MACRO_SIZE_ARG = {
+    'ceph_decode_need': 2,   # (p, end, n, bad) — arg 2 is the size, upper-bounded
+}
+
 
 def _build_local_signed(fn_body, source):
     """
@@ -1385,6 +1398,44 @@ def _find_guards_between(fn_body, var_names, line_lo, line_hi, source,
             bounds |= {'upper', 'lower'}
         else:
             bounds.add('upper')
+
+    # Third pass: standalone guard macro calls that imply an upper bound on a
+    # specific argument without an explicit if_statement in the parsed source.
+    #
+    # ceph_decode_need(&p, end, n, bad) expands to an if+goto that bounds n to
+    # the remaining buffer bytes, but tree-sitter only sees the call_expression.
+    # When a var in var_names appears as the size argument, credit upper bound.
+    for node in _walk(fn_body):
+        if node.type != 'call_expression':
+            continue
+        stmt_line = node.start_point[0] + 1
+        if not (line_lo < stmt_line < line_hi):
+            continue
+        fn_id = next((c for c in node.children if c.type == 'identifier'), None)
+        if fn_id is None:
+            continue
+        size_arg_idx = _TAINT_GUARD_MACRO_SIZE_ARG.get(node_text(fn_id, source))
+        if size_arg_idx is None:
+            continue
+        args = _arg_nodes(node)
+        if size_arg_idx >= len(args):
+            continue
+        if not (_names_in(args[size_arg_idx], source) & var_names):
+            continue
+        if not _dominates(node, fn_body, line_hi):
+            saw_nondominating = True
+            continue
+        if writes is None:
+            writes = _fresh_writes(fn_body, var_names, source)
+        if labels is None:
+            labels = _label_lines(fn_body, source)
+        if any(stmt_line < wline < line_hi
+               and _write_reaches(w, fn_body, line_hi, var_names, source, labels)
+               for wline, w in writes):
+            saw_stale = True
+            continue
+        found_any = True
+        bounds.add('upper')
 
     if not found_any:
         if saw_nondominating:

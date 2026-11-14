@@ -47,7 +47,7 @@ Full category taxonomy, SMT properties, and Stage 2 prompt items: `bc_category_r
 
 - **`_find_guards_between` (Cat B/C/E taint values)**: now supports `while_statement` and `for_statement` as guards when the sink is inside the loop body; `do_statement` excluded (condition runs after body).
 - **Named-constant guards**: `if (skb->len < VENDOR_CAPA_BASE_SIZE)` — now credited conservatively by `_condition_has_named_size_guard`; Stage 2 verifies sufficiency. The constant's numeric value is not resolved (requires following header includes — out of scope).
-- **Macro-wrapped guards in taint path**: `_has_sizeof_guard` recognises `ceph_decode_need`; taint categories (`_find_guards_between`) do not.
+- **Macro-wrapped guards in taint path**: both `_has_sizeof_guard` (Cat I) and `_find_guards_between` (Cat B/C/E/F) now recognise `ceph_decode_need` via `_TAINT_GUARD_MACRO_SIZE_ARG`; add new macros there as needed.
 
 ## Active next steps
 
@@ -62,7 +62,7 @@ Full category taxonomy, SMT properties, and Stage 2 prompt items: `bc_category_r
 - Do NOT commit or push unless explicitly asked
 - Git commits: `Co-Authored-By: Claude Sonnet 4.6 (1M context) <noreply@anthropic.com>`
 - Update `bc_category_review_brief.md` whenever categories, SMT properties, or Stage 2 prompt items change
-- Test suite: `python3 tests/run_all.py` — excludes Stage 2 (API cost); 60/60 Stage 1 tests currently
+- Test suite: `python3 tests/run_all.py` — excludes Stage 2 (API cost); 61/61 Stage 1 tests currently
 - Config: `bc_config.yaml` in project root; output: `bc_runs/`
 
 ## Recently completed

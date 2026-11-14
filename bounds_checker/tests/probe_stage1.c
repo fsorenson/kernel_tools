@@ -718,6 +718,22 @@ int guarded_I_alias_via_assignment(char *buf, u32 recv_len)
 	return err->ErrorContextCount;   /* guarded via assignment-tracked alias */
 }
 
+/* ── Macro guard for taint categories (Cat B/C/E/F) ── */
+
+/*
+ * ceph_decode_need(&p, end, count, bad) is a standalone call_expression that
+ * expands to if (!ceph_has_room(p, end, count)) goto bad — an upper bound on
+ * count.  _find_guards_between must credit it as a guard.
+ */
+void *guarded_B_ceph_decode_need(struct pkt *p_pkt, void **p, void *end)
+{
+	u32 count = le32_to_cpu(p_pkt->count);  /* taint source */
+	ceph_decode_need(p, end, count, bad);   /* guard: count <= remaining */
+	return kmalloc(count, GFP_KERNEL);      /* guarded — upper bound via macro */
+bad:
+	return NULL;
+}
+
 /* ── while/for loop conditions as taint-value guards (Cat B/C/E/F) ── */
 
 /* ── Output-parameter taint (ceph_decode_*_safe / xdr_stream_decode_u*) ── */

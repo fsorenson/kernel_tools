@@ -121,6 +121,10 @@ EXPECTED = {
     # standalone guard macro (ceph_decode_need style) with sizeof in args.
     'guarded_I_macro_guard':         {'cat': 'I', 'guarded': True},
 
+    # ── Macro guard for taint categories (Cat B/C/E/F) ─────────────────────
+    # ceph_decode_need(&p, end, count, bad) bounds count from above.
+    'guarded_B_ceph_decode_need':    {'cat': 'B', 'guarded': True},
+
     # ── Output-parameter taint (ceph_decode_*_safe / xdr_stream_decode_u*) ──
     # ceph_decode_32_safe writes the decoded value via the third argument.
     # The scanner must track that variable as tainted.
