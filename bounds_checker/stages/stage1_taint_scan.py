@@ -145,6 +145,7 @@ def run(cfg, run_dir, verbose=False, write_report=True):
         _progress_wrap(c_paths, _pfx_intra, verbose),
         verbose=verbose,
         _run_cat_i=_run_cat_i,
+        kernel_root=cfg.get('kernel_source'),
     )
     for f in findings_intra:
         f['propagation'] = 'intra'

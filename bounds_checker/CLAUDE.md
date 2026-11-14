@@ -46,7 +46,7 @@ Full category taxonomy, SMT properties, and Stage 2 prompt items: `bc_category_r
 ## Known guard gaps (not yet implemented)
 
 - **`_find_guards_between` (Cat B/C/E taint values)**: now supports `while_statement` and `for_statement` as guards when the sink is inside the loop body; `do_statement` excluded (condition runs after body).
-- **Named-constant guards**: `if (skb->len < VENDOR_CAPA_BASE_SIZE)` — now credited conservatively by `_condition_has_named_size_guard`; Stage 2 verifies sufficiency. The constant's numeric value is not resolved (requires following header includes — out of scope).
+- **Named-constant guards**: `if (skb->len < VENDOR_CAPA_BASE_SIZE)` — `_condition_has_named_size_guard` credits conservatively; `parsers/constant_resolver.py` resolves the constant's value by following `#include` chains (up to 2 levels, `@lru_cache`). When `kernel_root` is passed to `scan_files`, Path 1b in `_has_sizeof_guard` verifies the constant is `>= struct_min_bytes`; insufficient constants are NOT credited. Unresolvable constants fall back to conservative credit.
 - **Macro-wrapped guards in taint path**: both `_has_sizeof_guard` (Cat I) and `_find_guards_between` (Cat B/C/E/F) now recognise `ceph_decode_need` via `_TAINT_GUARD_MACRO_SIZE_ARG`; add new macros there as needed.
 
 ## Active next steps

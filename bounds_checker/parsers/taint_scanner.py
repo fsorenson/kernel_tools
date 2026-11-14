@@ -2419,8 +2419,49 @@ _SIZEOF_GUARD_CALLS = frozenset({
 })
 
 
+def _eval_named_size_guard(cond, source, defines_table, struct_type):
+    """
+    Given a condition node that passed _condition_has_named_size_guard, try to
+    resolve the named constant and verify it is >= the minimum size of
+    struct_type.
+
+    Returns:
+        True  — constant resolved and is large enough
+        False — constant resolved but is too small (guard is insufficient)
+        None  — constant could not be resolved (fall back to conservative credit)
+    """
+    from bounds_checker.parsers.constant_resolver import eval_constant
+
+    struct_min = _WIRE_STRUCT_MIN_BYTES.get(struct_type, 0)
+    # Walk the condition for binary_expression nodes with size-variable comparisons.
+    for n in _walk(cond):
+        if n.type != 'binary_expression':
+            continue
+        op_node = n.child_by_field_name('operator')
+        if op_node is None or node_text(op_node, source) not in _CMP_OPS:
+            continue
+        left  = n.child_by_field_name('left')
+        right = n.child_by_field_name('right')
+        if left is None or right is None:
+            continue
+        for size_side, const_side in ((left, right), (right, left)):
+            size_text = node_text(size_side, source)
+            last_part = re.split(r'[->.]+', size_text)[-1].strip().lower()
+            if not any(word in last_part for word in _SIZE_VAR_WORDS):
+                continue
+            if const_side.type != 'identifier':
+                continue
+            const_name = node_text(const_side, source)
+            val = eval_constant(const_name, defines_table,
+                                wire_struct_min_bytes=_WIRE_STRUCT_MIN_BYTES)
+            if val is None:
+                return None   # Can't resolve — be conservative
+            return val >= struct_min
+    return None   # Pattern matched but no resolvable constant found
+
+
 def _has_sizeof_guard(fn_body, ptr_var, struct_type, before_line, source,
-                      alias_roots=None, var_type_map=None):
+                      alias_roots=None, var_type_map=None, defines_table=None):
     """
     True if there is an if/while/for statement before before_line whose
     condition contains sizeof(struct_type) or sizeof(*ptr_var).
@@ -2432,6 +2473,11 @@ def _has_sizeof_guard(fn_body, ptr_var, struct_type, before_line, source,
     each iteration, so a sizeof check in the condition protects field reads
     inside the body).  do-while is excluded because its condition runs after
     the first iteration.
+
+    `defines_table` — optional {name: value_text} mapping from the caller's
+    source file and its headers, used to verify that a named-constant guard
+    (Path 1b) is actually large enough for `struct_type`.  If None, Path 1b
+    falls back to conservative credit (always True).
 
     When alias_roots and var_type_map are supplied (Steps 4–5), also checks
     sizeof(*alias_var) for alias variables sharing the same root buffer as
@@ -2486,8 +2532,22 @@ def _has_sizeof_guard(fn_body, ptr_var, struct_type, before_line, source,
                 # Named size constants (defined in headers, invisible to the
                 # tree-sitter parse of this file) are credited conservatively.
                 # Stage 2 verifies whether the constant is actually large enough.
-                if _condition_has_named_size_guard(cond, source):
-                    return True
+                nc_guard = _condition_has_named_size_guard(cond, source)
+                if nc_guard:
+                    if defines_table is None:
+                        # No resolution available — credit conservatively.
+                        return True
+                    # Try to resolve the constant and verify sufficiency.
+                    resolved = _eval_named_size_guard(
+                        cond, source, defines_table, struct_type)
+                    if resolved is None:
+                        # Constant not resolvable — credit conservatively.
+                        return True
+                    if resolved:
+                        # Resolved and sufficient.
+                        return True
+                    # Resolved but insufficient — do NOT credit; continue
+                    # scanning for a better guard.
 
         # Path 2: standalone guard macro call with sizeof in its arguments
         # (e.g. ceph_decode_need(&p, end, sizeof(*hdr), bad)).
@@ -2501,7 +2561,7 @@ def _has_sizeof_guard(fn_body, ptr_var, struct_type, before_line, source,
     return False
 
 
-def scan_cat_i(fn_name, fn_body, source, filepath, var_type_map):
+def scan_cat_i(fn_name, fn_body, source, filepath, var_type_map, defines_table=None):
     """
     Category I: field read from a server-response struct pointer before a
     sizeof(struct T) header size check.
@@ -2561,6 +2621,7 @@ def scan_cat_i(fn_name, fn_body, source, filepath, var_type_map):
         guarded = _has_sizeof_guard(
             fn_body, ptr_var, struct_type, first_line, source,
             alias_roots=alias_roots, var_type_map=var_type_map,
+            defines_table=defines_table,
         )
 
         field_id = first_node.child_by_field_name('field')
@@ -2627,7 +2688,8 @@ def scan_function(fn_name, fn_def_node, fn_body, source, filepath):
     return findings
 
 
-def scan_files(source_paths, verbose=False, cat_i_limit=None, _run_cat_i=True):
+def scan_files(source_paths, verbose=False, cat_i_limit=None, _run_cat_i=True,
+               kernel_root=None):
     """
     Scan a list of source files and return all taint findings.
 
@@ -2635,12 +2697,22 @@ def scan_files(source_paths, verbose=False, cat_i_limit=None, _run_cat_i=True):
         across all files.  Use when running tree-wide to manage LLM quota.
     _run_cat_i: set to False to skip the Cat I sub-scan entirely (when 'I'
         is not in the requested categories).
+    kernel_root: path to the kernel source root used for resolving #include
+        paths when evaluating named-constant guards.  If None, constant
+        resolution falls back to conservative credit (always True).
 
     Returns list of finding dicts (see scan_function for schema).
     """
     from kernel_analysis.parsers.c_parser import (
         parse_file, find_functions, build_var_type_map,
     )
+    _build_defines = None
+    if kernel_root is not None and _run_cat_i:
+        try:
+            from bounds_checker.parsers.constant_resolver import build_defines_table
+            _build_defines = build_defines_table
+        except ImportError:
+            pass
 
     all_findings = []
     cat_i_count = 0
@@ -2651,6 +2723,15 @@ def scan_files(source_paths, verbose=False, cat_i_limit=None, _run_cat_i=True):
             if verbose:
                 print(f"  [skip {path}: {e}]")
             continue
+
+        # Build defines table once per file (cached inside constant_resolver).
+        defines_table = None
+        if _build_defines is not None:
+            try:
+                defines_table = _build_defines(str(path), str(kernel_root))
+            except Exception:
+                pass
+
         for fn in find_functions(tree, source):
             vtm = build_var_type_map(fn['node'], fn['body'], source)
             findings, _ = _scan_body(
@@ -2659,7 +2740,8 @@ def scan_files(source_paths, verbose=False, cat_i_limit=None, _run_cat_i=True):
             )
             all_findings.extend(findings)
             if _run_cat_i and (cat_i_limit is None or cat_i_count < cat_i_limit):
-                cat_i = scan_cat_i(fn['name'], fn['body'], source, path, vtm)
+                cat_i = scan_cat_i(fn['name'], fn['body'], source, path, vtm,
+                                   defines_table=defines_table)
                 if cat_i_limit is not None:
                     cat_i = cat_i[:cat_i_limit - cat_i_count]
                 cat_i_count += len(cat_i)
