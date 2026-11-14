@@ -718,6 +718,29 @@ int guarded_I_alias_via_assignment(char *buf, u32 recv_len)
 	return err->ErrorContextCount;   /* guarded via assignment-tracked alias */
 }
 
+/* ── Category J: server-supplied count → scalar output pointer parameter ── */
+
+/*
+ * Bug: server-supplied DataLength written directly to *nbytes output param.
+ * No guard against the requested size — caller may use it unsafely.
+ */
+void bug_J_unguarded_output(struct pkt *p, unsigned int *nbytes)
+{
+	*nbytes = le32_to_cpu(p->size32);  /* Cat J: no validation before store */
+}
+
+/*
+ * Guarded: len is validated against max_len before being stored in *nbytes.
+ * _find_guards_between must credit the comparison as a guard on 'len'.
+ */
+void guarded_J_validated_output(struct pkt *p, unsigned int *nbytes, unsigned int max_len)
+{
+	u32 len = le32_to_cpu(p->size32);
+	if (len > max_len)
+		return;
+	*nbytes = len;   /* guarded: len bounded before store */
+}
+
 /* ── Macro guard for taint categories (Cat B/C/E/F) ── */
 
 /*

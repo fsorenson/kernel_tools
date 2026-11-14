@@ -121,6 +121,12 @@ EXPECTED = {
     # standalone guard macro (ceph_decode_need style) with sizeof in args.
     'guarded_I_macro_guard':         {'cat': 'I', 'guarded': True},
 
+    # ── Category J: server-supplied count → scalar output pointer parameter ──
+    # *nbytes = le32_to_cpu(...) with no guard.
+    'bug_J_unguarded_output':        {'cat': 'J', 'guarded': False},
+    # len validated before *nbytes = len.
+    'guarded_J_validated_output':    {'cat': 'J', 'guarded': True},
+
     # ── Macro guard for taint categories (Cat B/C/E/F) ─────────────────────
     # ceph_decode_need(&p, end, count, bad) bounds count from above.
     'guarded_B_ceph_decode_need':    {'cat': 'B', 'guarded': True},

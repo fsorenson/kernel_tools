@@ -791,6 +791,62 @@ _GUARDED  = Guard(True, 'bounded')
 _CEILING_MACROS = frozenset({'min', 'min_t', 'clamp', 'clamp_val', 'clamp_t'})
 _CLAMP_MACROS   = frozenset({'clamp', 'clamp_val', 'clamp_t'})
 
+# ---------------------------------------------------------------------------
+# Category J: server-supplied transfer count → scalar output pointer parameter
+# ---------------------------------------------------------------------------
+
+# C type names (without qualifiers) that represent simple scalar integers.
+# Used to identify output parameters whose pointed-to value is a transfer count.
+_J_SCALAR_TYPES = frozenset({
+    'int', 'unsigned int', 'unsigned',
+    'u8', 'u16', 'u32', 'u64',
+    's8', 's16', 's32', 's64',
+    'size_t', 'ssize_t', 'loff_t',
+    '__u16', '__u32', '__u64',
+    '__kernel_size_t',
+})
+
+
+def _scalar_ptr_params(fn_body, source):
+    """
+    Return the set of parameter names that are single-level pointers to scalar
+    integer types — the kind used as output 'bytes transferred' parameters.
+
+    E.g.:  `unsigned int *nbytes`  → 'nbytes'
+           `char **buf`            → excluded (double pointer)
+           `struct foo *p`         → excluded (struct pointer)
+    """
+    result = set()
+    fn_node = fn_body.parent
+    if fn_node is None or fn_node.type != 'function_definition':
+        return result
+    declarator = fn_node.child_by_field_name('declarator')
+    if declarator is None:
+        return result
+    params_node = declarator.child_by_field_name('parameters')
+    if params_node is None:
+        return result
+    for child in params_node.children:
+        if child.type != 'parameter_declaration':
+            continue
+        type_node = child.child_by_field_name('type')
+        decl_node = child.child_by_field_name('declarator')
+        if type_node is None or decl_node is None:
+            continue
+        # Strip qualifiers to get the base type name.
+        type_text = node_text(type_node, source).strip()
+        type_text = re.sub(r'\b(const|volatile|unsigned|signed)\b', '', type_text).strip()
+        if type_text not in _J_SCALAR_TYPES:
+            continue
+        decl_text = node_text(decl_node, source).strip()
+        # Single-level pointer only: `*var`, not `**var`.
+        if not decl_text.startswith('*') or decl_text.startswith('**'):
+            continue
+        var_name = decl_text[1:].strip()
+        if var_name:
+            result.add(var_name)
+    return result
+
 # Guard macros that are called as standalone expression statements (not inside
 # an if_statement condition) and implicitly bound one of their arguments from
 # above by checking that it fits within a buffer before an error exit.
@@ -1521,6 +1577,11 @@ def _scan_body(fn_name, fn_body, source, filepath, initial_taint=None,
     var_widths = _build_local_widths(fn_body, source)
     signed_vars = _build_local_signed(fn_body, source)
 
+    # Category J: scalar pointer parameters whose pointee value is set from
+    # server-supplied data without adequate validation against the request size.
+    # Identified once per function body; used in the assignment walk below.
+    _j_scalar_ptr_params = _scalar_ptr_params(fn_body, source)
+
     for node in _walk(fn_body):
 
         # _walk is pre-order, so start lines are non-decreasing and a kill that
@@ -1617,6 +1678,70 @@ def _scan_body(fn_name, fn_body, source, filepath, initial_taint=None,
             if assign_op != '=' and not is_merge:
                 continue
             rhs = children[2]
+
+            # ── Category J: *out_param = server_supplied_count ──
+            # Detect `*ptr = tainted_value` where ptr is a scalar pointer
+            # parameter (e.g. `unsigned int *nbytes`).  The caller will use
+            # the pointee value for file-position accounting or buffer sizing
+            # without an additional validation, so the server can inflate it.
+            if (node.type == 'assignment_expression'
+                    and assign_op == '='
+                    and _j_scalar_ptr_params):
+                lhs_node = children[0]
+                if (lhs_node.type == 'pointer_expression'
+                        and lhs_node.children
+                        and lhs_node.children[0].type == '*'):
+                    deref_target = next(
+                        (c for c in lhs_node.children if c.type == 'identifier'),
+                        None,
+                    )
+                    if (deref_target is not None
+                            and node_text(deref_target, source) in _j_scalar_ptr_params):
+                        ref_j = _node_references_tainted_var(rhs, source, tainted)
+                        src_j = _node_has_taint_source_call(rhs, source) if not ref_j else None
+                        if ref_j or src_j:
+                            j_line    = node.start_point[0] + 1
+                            j_snippet = get_source_line(source, j_line)
+                            tainted_j = ref_j or list(tainted.keys())[0] if tainted else '?'
+                            taint_ln_j = tainted[ref_j]['line'] if ref_j else j_line
+                            src_fn_j   = (tainted[ref_j]['source_fn'] if ref_j
+                                          else src_j)
+                            guard_j = _find_guards_between(
+                                fn_body, {ref_j} if ref_j else set(),
+                                taint_ln_j, j_line, source,
+                            ) if ref_j and taint_ln_j < j_line else _NO_GUARD
+                            out_param_j = node_text(deref_target, source)
+                            findings.append({
+                                'function':        fn_name,
+                                'file':            str(filepath),
+                                'category':        'J',
+                                'severity':        'medium',
+                                'taint_source_fn': src_fn_j,
+                                'tainted_var':     ref_j or '?',
+                                'taint_line':      taint_ln_j,
+                                'taint_snippet':   get_source_line(source, taint_ln_j),
+                                'sink_fn':         f'*{out_param_j} = ...',
+                                'sink_line':       j_line,
+                                'sink_lines':      [j_line],
+                                'sink_snippet':    j_snippet,
+                                'sink_arg_index':  0,
+                                'sink_arg_role':   'transfer_count_output',
+                                'possibly_guarded': guard_j.found,
+                                'guard_kind':       guard_j.kind,
+                                'propagation':     'intra',
+                                'reason':          (
+                                    f"server-supplied value {ref_j!r} "
+                                    f"(from {src_fn_j}()) written to output "
+                                    f"pointer *{out_param_j} without validation "
+                                    f"against the original request size"
+                                    if ref_j else
+                                    f"server-supplied value from {src_fn_j}() "
+                                    f"written directly to output pointer "
+                                    f"*{out_param_j} without an intermediate "
+                                    f"guard against the original request size"
+                                ),
+                            })
+
             lhs_var = _extract_lhs_var(node, source)
             if lhs_var is None:
                 continue
