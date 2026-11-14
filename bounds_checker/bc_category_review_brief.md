@@ -247,7 +247,10 @@ main classes of reasoning error observed in practice:
 - **L3 / allocation-formula vs write-formula mismatch** — caller sizes a buffer
   with formula A (e.g., POSIX xattr layout); callee writes it with formula B
   (CIFS wire layout, larger).  Neither formula is wrong internally; the defect is
-  that A < B for large counts.  Two confirmed CIFS instances.
+  that A < B for large counts.  Two confirmed CIFS instances (both fixed).
+  Stage 1 detection deferred (requires cross-call formula comparison — no current
+  reuse by other categories).  Stage 2 prompt items 15 and 2f ask the LLM to
+  check the pattern opportunistically when it sees allocation + callee with count.
 
 ---
 

@@ -41,7 +41,7 @@ Full category taxonomy, SMT properties, and Stage 2 prompt items: `bc_category_r
 | **Category J** — server-supplied count → scalar output pointer parameter | **Done** — fires when `*scalar_param = tainted_value` for parameters identified as `unsigned int *`, `u32 *`, etc. from the function signature. Guard check via `_find_guards_between`. 63/63 tests. |
 | **Category K** — zero-length TLV / infinite loop (DoS) | **Done** — fires when tainted `+=` step is inside a loop without lower-bound guard. `_enclosing_loop()` helper. 65/65 tests. |
 | **Category M** — `%s` over-read via printk/cifs_dbg | Format string parser |
-| **L3** — allocation-formula vs write-formula mismatch | Cross-call-boundary analysis |
+| **L3** — allocation-formula vs write-formula mismatch | Stage 1 detection deferred (requires cross-call formula comparison — Option B on back-burner); Stage 2 prompt items 15 and 2f ask the LLM to check the pattern opportunistically. |
 
 ## Known guard gaps (not yet implemented)
 

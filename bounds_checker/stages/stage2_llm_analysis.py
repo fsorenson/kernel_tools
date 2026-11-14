@@ -989,6 +989,29 @@ Common false positive patterns in kernel taint analysis:
    missing `if (total_len < sizeof(header)) return -EINVAL` guard before \
    the subtraction.
 
+15. Allocation/write formula mismatch (L3): when a function allocates a
+   buffer sized with formula A and then passes it to a callee that writes
+   with formula B, the callee can overflow the buffer if B > A for large
+   counts.  The scanner does NOT detect this automatically because neither
+   formula individually reaches a taint sink — the defect is at the call
+   boundary.
+
+   Pattern to check: if this function (a) allocates `buf = kmalloc(sizeof(H1) +
+   count * sizeof(E1))` or via a sizing helper like `posix_acl_xattr_size(count)`,
+   and then (b) passes `buf` and `count` to a callee that writes
+   `sizeof(H2) + count * sizeof(E2)` bytes, verify that
+   `sizeof(H1) + count * sizeof(E1) >= sizeof(H2) + count * sizeof(E2)`
+   for all reachable values of count.  If the callee's per-element stride
+   `sizeof(E2)` exceeds the alloc stride `sizeof(E1)`, the buffer overflows
+   as count grows.  Set `real_bug: true` if you can confirm the write
+   formula exceeds the alloc formula for some achievable count; explain the
+   two formulas and the crossover point in notes.
+
+   Confirmed historical instance (CIFS): `cifs_set_acl()` validated with
+   `posix_acl_xattr_size(count)` = 4 + count×8 bytes, then passed the
+   buffer to `cifs_do_set_acl()` which wrote 6 + count×10 bytes via
+   `posix_acl_to_cifs()` — a larger formula for any count.
+
 Respond only with the JSON object requested — no markdown fences, no prose.
 """
 
@@ -1133,6 +1156,15 @@ For each finding above, determine:
    the unguarded call paths; note which callers do and do not validate.  \
    Do NOT dismiss a finding solely because the current function body \
    looks unguarded — that is exactly the scenario this field covers.
+
+2f. **Allocation/write formula mismatch** (apply opportunistically — not only \
+   when the scanner flags a finding, but whenever you notice the function \
+   allocates a buffer for a count-driven data structure and immediately \
+   calls another function with that buffer + the same count): check whether \
+   the callee's write formula (see system prompt item 15) can exceed the \
+   alloc formula.  If so, add a separate `real_bug: true` finding with \
+   impact `oob_write` and category `L3` in notes even if the scanner did \
+   not flag it.
 
 3. **Real bug**: combining the above, is this a genuine missing-validation bug?
 
