@@ -158,6 +158,12 @@ EXPECTED = {
     # Signed function parameter `ssize_t remaining` — _build_param_signed must
     # add it to signed_vars so Cat R is suppressed (post-subtraction < 0 is valid).
     'fp_R_signed_param':             'no_finding',
+    # Non-compound form: `remaining = remaining - len` without guard.
+    'bug_R_noncompound':             {'cat': 'R', 'guarded': False},
+    # Non-compound form with cross-variable guard before it.
+    'guarded_R_noncompound':         {'cat': 'R', 'guarded': True},
+    # Non-compound reversed: `remaining = len - remaining` — minuend is len, not remaining.
+    'fp_R_noncompound_reversed':     'no_finding',
     # Fresh write to remaining between guard and subtraction — guard is stale.
     # Without staleness check: possibly_guarded=True (wrong).
     'bug_R_stale_guard_min':         {'cat': 'R', 'guarded': False},

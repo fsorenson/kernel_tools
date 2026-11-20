@@ -941,6 +941,59 @@ void fp_R_signed_param(struct pkt *p, ssize_t remaining)
 }
 
 /*
+ * Bug (non-compound form): `remaining = remaining - len` without guard.
+ * Semantically identical to `remaining -= len`; _rhs_is_self_minus must
+ * detect the pattern and emit Cat R.
+ */
+void bug_R_noncompound(struct pkt *p)
+{
+	u8 *ptr = (u8 *)p;
+	unsigned int remaining = 256;
+	while (remaining > 0) {
+		u16 len = le16_to_cpu(*(u16 *)ptr);
+		ptr += sizeof(u16);
+		remaining = remaining - len;           /* Cat R: non-compound form */
+		ptr += len;
+	}
+}
+
+/*
+ * Guarded (non-compound form): `if (len > remaining) return` before the
+ * non-compound subtraction.  _find_underflow_guard must credit the guard.
+ */
+void guarded_R_noncompound(struct pkt *p)
+{
+	u8 *ptr = (u8 *)p;
+	unsigned int remaining = 256;
+	while (remaining > 0) {
+		u16 len = le16_to_cpu(*(u16 *)ptr);
+		if (len > remaining)
+			return;
+		ptr += sizeof(u16);
+		remaining = remaining - len;           /* guarded */
+		ptr += len;
+	}
+}
+
+/*
+ * Not a Cat R: `remaining = len - remaining` — the minuend of the subtraction
+ * is `len` (tainted), not `remaining`, so _rhs_is_self_minus returns False.
+ * No loop-underflow risk on `remaining` from this form.
+ */
+void fp_R_noncompound_reversed(struct pkt *p)
+{
+	u8 *ptr = (u8 *)p;
+	unsigned int remaining = 256;
+	while (remaining > 0) {
+		u16 len = le16_to_cpu(*(u16 *)ptr);
+		ptr += sizeof(u16);
+		remaining = len - remaining;           /* subtrahend is remaining, not len */
+		(void)remaining;
+		break;
+	}
+}
+
+/*
  * Stale guard (minuend re-assigned): `remaining = new_rem` after the guard
  * replaces remaining with an unrelated value.  _find_underflow_guard must
  * detect the fresh write and NOT credit the guard.

@@ -847,6 +847,25 @@ def _scalar_ptr_params(fn_body, source):
             result.add(var_name)
     return result
 
+def _rhs_is_self_minus(rhs, lhs_var, source):
+    """
+    True when rhs is a binary subtraction whose minuend contains lhs_var:
+        lhs_var - expr   (the LHS variable minus something)
+
+    Used to detect `remaining = remaining - len` as the non-compound form of
+    `remaining -= len`.  The right operand is not checked here — the caller
+    already verified via `ref` that it references a tainted variable.
+
+    Cast wrappers on the minuend (`(unsigned)remaining - len`) are handled
+    naturally because _names_in_operand descends through cast_expression.
+    """
+    if rhs is None or rhs.type != 'binary_expression' or len(rhs.children) < 3:
+        return False
+    if rhs.children[1].type != '-':
+        return False
+    return lhs_var in _names_in_operand(rhs.children[0], source)
+
+
 def _enclosing_loop(node, fn_body):
     """
     Return the nearest enclosing while/for/do_statement ancestor of `node`,
@@ -2285,6 +2304,62 @@ def _scan_body(fn_name, fn_body, source, filepath, initial_taint=None,
                             'sink_snippet':    get_source_line(source, r_line),
                             'sink_arg_index':  0,
                             'sink_arg_role':   'remaining_decrement',
+                            'minuend_var':     lhs_var,
+                            'possibly_guarded': guard_r.found,
+                            'guard_kind':       guard_r.kind,
+                            'propagation':     'intra',
+                            'reason':          (
+                                f"server-supplied value {ref!r} (from "
+                                f"{src_fn_r}()) subtracted from {lhs_var!r} "
+                                f"inside a loop without a prior check that "
+                                f"{ref!r} <= {lhs_var!r} — unsigned underflow "
+                                f"wraps to a huge value"
+                            ),
+                        })
+
+                # ── Category R (non-compound form): remaining = remaining - tainted ──
+                # `remaining = remaining - tainted_len` is semantically identical
+                # to `remaining -= tainted_len` but uses a plain `=` with a binary
+                # subtraction RHS.  Shares the same guards, staleness, and min-cap
+                # checks via _find_underflow_guard.
+                # Skipped when the right operand of `-` is itself min-capped to
+                # the minuend: `remaining = remaining - min(remaining, len)`.
+                if (not is_merge and assign_op == '='
+                        and lhs_var is not None
+                        and lhs_var not in signed_vars
+                        and _rhs_is_self_minus(rhs, lhs_var, source)):
+                    # `rhs.children[2]` is the right operand (subtrahend) of the `-`.
+                    nc_right = rhs.children[2] if rhs is not None and len(rhs.children) >= 3 else None
+                    _nc_rhs_min = (
+                        nc_right is not None
+                        and nc_right.type == 'call_expression'
+                        and (nc_fn := nc_right.child_by_field_name('function')) is not None
+                        and node_text(nc_fn, source) in _CEILING_MACROS
+                        and any(lhs_var in _names_in(a, source) for a in _arg_nodes(nc_right))
+                    )
+                    if not _nc_rhs_min and _enclosing_loop(node, fn_body) is not None:
+                        r_line     = node.start_point[0] + 1
+                        taint_ln_r = tainted[ref]['line']
+                        guard_r = _find_underflow_guard(
+                            fn_body, lhs_var, ref, taint_ln_r, r_line, source,
+                        ) if taint_ln_r < r_line else _NO_GUARD
+                        src_fn_r = tainted[ref]['source_fn']
+                        findings.append({
+                            'function':        fn_name,
+                            'file':            str(filepath),
+                            'category':        'R',
+                            'severity':        'medium',
+                            'taint_source_fn': src_fn_r,
+                            'tainted_var':     ref,
+                            'taint_line':      taint_ln_r,
+                            'taint_snippet':   get_source_line(source, taint_ln_r),
+                            'sink_fn':         'remaining_underflow',
+                            'sink_line':       r_line,
+                            'sink_lines':      [r_line],
+                            'sink_snippet':    get_source_line(source, r_line),
+                            'sink_arg_index':  0,
+                            'sink_arg_role':   'remaining_decrement',
+                            'minuend_var':     lhs_var,
                             'possibly_guarded': guard_r.found,
                             'guard_kind':       guard_r.kind,
                             'propagation':     'intra',

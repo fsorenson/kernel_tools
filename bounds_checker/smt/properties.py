@@ -110,6 +110,16 @@ def _sink_expr(finding, fn_body, source):
                 return n
         return None
 
+    if cat == 'R' or role == 'remaining_decrement':
+        # Return the identifier node for the tainted subtrahend on the sink line.
+        # prop_cat_r_underflow reads the minuend from the encoder environment
+        # separately; here we just need a node the encoder can resolve to the
+        # subtrahend's value.
+        for n in _nodes_on_line(fn_body, line):
+            if n.type == 'identifier' and node_text_raw(n) == var:
+                return n
+        return None
+
     return None
 
 
@@ -463,6 +473,35 @@ def prop_underflow(path, expr_node):
                    {'minuend': minuend, 'subtrahend': subtrahend})
 
 
+def prop_cat_r_underflow(path, minuend_name, subtrahend_node):
+    """
+    Can `minuend_name -= subtrahend` underflow unsigned?
+
+    Reads minuend_name from the encoder's pre-sink environment (where it still
+    holds the value BEFORE the subtraction) and encodes subtrahend_node to get
+    the subtrahend.  Then poses UGT(subtrahend, minuend) directly, bypassing
+    the _find_subtraction search that prop_underflow requires.
+
+    This is specifically for Cat R (remaining_decrement role) where the
+    subtraction structure is not visible in a single expression node: for
+    `remaining -= len` the encoder only sees `len` as the RHS, not the
+    full `remaining - len`.
+    """
+    minuend_val     = path.enc.read_var(minuend_name)
+    subtrahend_val  = path.enc.encode(subtrahend_node)
+    if not _grounded(minuend_val) or not _grounded(subtrahend_val):
+        return UNMODELLED
+    if minuend_val.signed or subtrahend_val.signed:
+        # Signed arithmetic: a negative result is semantically meaningful and
+        # the conventional `if (remaining < 0)` guard handles it.
+        return UNMODELLED
+    min_v, sub_v, _, _ = usual_conversions(minuend_val, subtrahend_val)
+    return _decide(path, z3.UGT(sub_v.bv, min_v.bv), 'underflow',
+                   'underflow: subtrahend can exceed minuend (unsigned wrap)',
+                   'no underflow: minuend >= subtrahend holds on every path',
+                   {'minuend': min_v.bv, 'subtrahend': sub_v.bv})
+
+
 def prop_shift_bounds(path, shift_expr_node):
     """
     Can the shift amount reach or exceed the bit-width of the left operand?
@@ -508,6 +547,7 @@ _BASIS_BY_ROLE = {
     'narrowing_assignment':  ('truncation',),
     'narrowed_value':        ('truncation',),
     'shift_amount':          ('shift-bounds',),
+    'remaining_decrement':   ('underflow',),
 }
 
 
@@ -550,6 +590,15 @@ def check_finding(finding, fn_body, source, timeout_ms=200, decl_types=None,
         checks.append(lambda: prop_truncation(path, expr, width))
     elif cat == 'L' or role == 'shift_amount':
         checks.append(lambda: prop_shift_bounds(path, expr))
+    elif cat == 'R' or role == 'remaining_decrement':
+        # The subtrahend (expr = identifier for tainted_var) and minuend
+        # (stored in finding['minuend_var']) are encoded separately because
+        # the compound `-=` RHS only contains the subtrahend, not the full
+        # `minuend - subtrahend` expression that prop_underflow needs.
+        minuend_name = finding.get('minuend_var', '')
+        if not minuend_name:
+            return UNMODELLED
+        checks.append(lambda: prop_cat_r_underflow(path, minuend_name, expr))
     else:
         if role == 'size_mul_overflow' or cat == 'B':
             checks.append(lambda: prop_overflow(path, expr))
