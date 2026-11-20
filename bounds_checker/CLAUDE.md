@@ -49,14 +49,13 @@ Full category taxonomy, SMT properties, and Stage 2 prompt items: `bc_category_r
 
 - **Named-constant guards**: `_condition_has_named_size_guard` credits conservatively; `parsers/constant_resolver.py` resolves via `#include` chain (2 levels, `@lru_cache`). `scan_files(kernel_root=...)` passes this through; insufficient constants NOT credited.
 - **Macro-wrapped guards**: `_has_sizeof_guard` (Cat I) and `_find_guards_between` (Cat B/C/E/F) both recognise `ceph_decode_need` via `_SIZEOF_GUARD_CALLS` / `_TAINT_GUARD_MACRO_SIZE_ARG`; add new macros there as needed.
-- **Unary `!` guards**: `if (!len) break` not recognised by `_find_guards_between` (needs binary comparison). Cat K, Cat B/C findings may fire as unguarded when this is the only guard.
+- **Unary `!` guards**: `if (!len) break` now credited via `_has_unary_not_on()` as a lower-bound guard. Only for early-exit `if_statement`; `while (!done)` body is not credited (var == 0 there is not a useful forward-path bound).
 
 ## Active next steps
 
 1. **Category M** — `%s` over-read detection via format string parsing; fires when tainted non-NUL-terminated pointer reaches `%s` in printk/cifs_dbg.
-2. **Unary `!` guard recognition** — `if (!len)` and `if (!count)` are common lower-bound guards not yet credited; fix `_find_guards_between` to handle `unary_expression` with `!`.
-3. **Wider subsystem scans** — run full pipeline on `net/sunrpc`, `drivers/gpu/drm`, `net/wireless` with new taint sources and categories J/K/R active; evaluate Stage 2 findings.
-4. **Cat R staleness gap** — `_find_underflow_guard` does not check if `minuend_var` or `subtrahend_var` is re-assigned between the guard and the subtraction; a stale guard would yield a false `guarded=True`.
+2. **Wider subsystem scans** — run full pipeline on `net/sunrpc`, `drivers/gpu/drm`, `net/wireless` with new taint sources and categories J/K/R active; evaluate Stage 2 findings.
+3. **Cat R staleness gap** — `_find_underflow_guard` does not check if `minuend_var` or `subtrahend_var` is re-assigned between the guard and the subtraction; a stale guard would yield a false `guarded=True`.
 5. **Cat R signed-parameter gap** — `signed_vars` is built from local `declaration` nodes only; function parameters with signed types (`loff_t`, `ssize_t`, etc.) are not in `signed_vars`, so Cat R may fire on `param -= tainted_len` where `param` is a signed function argument. Stage 2 dismisses these as FP.
 
 ## Constraints
@@ -64,12 +63,13 @@ Full category taxonomy, SMT properties, and Stage 2 prompt items: `bc_category_r
 - Do NOT commit or push unless explicitly asked
 - Git commits: `Co-Authored-By: Claude Sonnet 4.6 (1M context) <noreply@anthropic.com>`
 - Update `bc_category_review_brief.md` whenever categories, SMT properties, or Stage 2 prompt items change
-- Test suite: `python3 tests/run_all.py` — excludes Stage 2 (API cost); 70/70 Stage 1 tests currently
+- Test suite: `python3 tests/run_all.py` — excludes Stage 2 (API cost); 72/72 Stage 1 tests currently
 - Config: `bc_config.yaml` in project root; output: `bc_runs/`
 
 ## Recently completed
 
-- **Category R** — remaining-length underflow in loops: `remaining -= tainted_len` without cross-variable guard (`_find_underflow_guard`); detects 4 guard forms (early exit subtrahend-left/right, body-enclose subtrahend-left/right); 70/70 tests.
+- **Unary `!` guard recognition** — `_has_unary_not_on()` added; `if (!len) break` now credited as a lower-bound guard by `_find_guards_between`; prevents zero-step Cat K FPs and similar; 72/72 tests.
+- **Category R** — remaining-length underflow in loops: `remaining -= tainted_len` without cross-variable guard (`_find_underflow_guard`); detects 4 guard forms (early exit subtrahend-left/right, body-enclose subtrahend-left/right).
 - **Category K** — `_enclosing_loop()` helper; fires for tainted `+=` inside loop without lower-bound guard (soft-lockup DoS).
 - **Category J** — scalar output-pointer assignment detector; `_scalar_ptr_params()` from function signature; `*nbytes = tainted_value` pattern; 6 findings in smb2pdu.c.
 - **L3 Stage 2 coverage** — prompt items 15 and 2f ask LLM to check alloc/write formula mismatch opportunistically.

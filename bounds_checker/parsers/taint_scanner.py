@@ -1235,6 +1235,29 @@ def _comparisons_on(cond, var_names, source):
     return out
 
 
+def _has_unary_not_on(cond, var_names, source):
+    """
+    True when the condition contains `!var` for any var in var_names.
+
+    `if (!len) <exit>` establishes len != 0 on the fallthrough path —
+    a lower-bound guard that prevents zero-step DoS (Cat K) and similar.
+    Does not descend into call arguments (via _walk_operand), so
+    `!foo(len)` does not credit `len`.
+    """
+    for n in _walk_operand(cond):
+        if n.type != 'unary_expression':
+            continue
+        op_node = n.child_by_field_name('operator')
+        if op_node is None or node_text(op_node, source) != '!':
+            continue
+        arg = n.child_by_field_name('argument')
+        if arg is None:
+            continue
+        if _names_compared(arg, source) & var_names:
+            return True
+    return False
+
+
 def _label_lines(fn_body, source):
     lines = {}
     for n in _walk(fn_body):
@@ -1454,8 +1477,9 @@ def _find_guards_between(fn_body, var_names, line_lo, line_hi, source,
         cond = node.child_by_field_name('condition')
         if cond is None:
             continue
-        cmps = _comparisons_on(cond, var_names, source)
-        if not cmps:
+        cmps     = _comparisons_on(cond, var_names, source)
+        uneg     = _has_unary_not_on(cond, var_names, source)
+        if not cmps and not uneg:
             continue
 
         if node.type == 'if_statement':
@@ -1520,6 +1544,12 @@ def _find_guards_between(fn_body, var_names, line_lo, line_hi, source,
             if not on_left:
                 direction = _FLIP[direction]
             bounds.add(_FLIP[direction] if early else direction)
+
+        # `!var` with early exit → var != 0 on fallthrough → lower bound.
+        # Credited only for early-exit if_statements; a `while (!done)` body
+        # has var == 0 there, which is not a useful forward-path bound.
+        if uneg and early:
+            bounds.add('lower')
 
     # Second pass: ceiling-capping assignments — V = min(V, LIMIT),
     # V = min_t(type, V, LIMIT), V = clamp(V, lo, hi), etc.

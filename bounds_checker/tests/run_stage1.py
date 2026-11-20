@@ -126,6 +126,10 @@ EXPECTED = {
     'bug_K_zero_step':               {'cat': 'K', 'guarded': False},
     # `len < 1` before the advancement — lower bound established.
     'guarded_K_zero_step':           {'cat': 'K', 'guarded': True},
+    # `if (!len) break` — unary-not guard must be credited as lower-bound.
+    'guarded_K_unary_not':           {'cat': 'K', 'guarded': True},
+    # `if (!count) return` before kmalloc — unary-not lower-bound guard.
+    'guarded_B_unary_not':           {'cat': 'B', 'guarded': True},
 
     # ── Category J: server-supplied count → scalar output pointer parameter ──
     # *nbytes = le32_to_cpu(...) with no guard.

@@ -750,6 +750,35 @@ void guarded_K_zero_step(struct pkt *p)
 	}
 }
 
+/*
+ * Guarded (unary !): `if (!len) break` before the loop advancement.
+ * _has_unary_not_on must credit `!len` as a lower-bound guard (len != 0).
+ */
+void guarded_K_unary_not(struct pkt *p)
+{
+	u8 *ptr = (u8 *)p;
+	u8 *end = ptr + 256;
+	while (ptr < end) {
+		u16 len = le16_to_cpu(*(u16 *)ptr);   /* server-supplied step */
+		if (!len)
+			break;                             /* guard: rejects zero step */
+		ptr += len;
+	}
+}
+
+/*
+ * Guarded (unary !): `if (!count) return` before the allocation.
+ * _has_unary_not_on must credit `!count` as a lower-bound guard.
+ * Stage 2 notes that this only prevents zero, not large values.
+ */
+void *guarded_B_unary_not(struct pkt *p)
+{
+	u16 count = le16_to_cpu(p->count);
+	if (!count)
+		return NULL;                           /* guard: rejects zero */
+	return kmalloc(count * sizeof(struct entry), GFP_KERNEL);
+}
+
 /* ── Category J: server-supplied count → scalar output pointer parameter ── */
 
 /*
