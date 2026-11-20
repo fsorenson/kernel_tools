@@ -23,6 +23,8 @@ typedef unsigned long long u64;
 typedef short              s16;
 typedef int                s32;
 typedef unsigned long      size_t;
+typedef long               ssize_t;
+typedef long long          loff_t;
 typedef u16 __le16;
 typedef u32 __le32;
 
@@ -918,6 +920,23 @@ void fp_R_inline_min(struct pkt *p)
 		u16 len = le16_to_cpu(*(u16 *)ptr);
 		remaining -= min_t(unsigned int, remaining, len);  /* safe: bounded by remaining */
 		ptr += sizeof(u16);
+	}
+}
+
+/*
+ * Signed parameter: `ssize_t remaining` is a signed type — post-subtraction
+ * `if (remaining < 0)` is the conventional guard.  Cat R must NOT fire.
+ * _build_param_signed must add signed function parameters to signed_vars.
+ */
+void fp_R_signed_param(struct pkt *p, ssize_t remaining)
+{
+	u8 *ptr = (u8 *)p;
+	while (remaining > 0) {
+		u16 len = le16_to_cpu(*(u16 *)ptr);
+		remaining -= len;      /* signed minuend — Cat R must not fire */
+		if (remaining < 0)
+			break;
+		ptr += sizeof(u16);    /* fixed step — no Cat K */
 	}
 }
 

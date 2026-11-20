@@ -155,6 +155,9 @@ EXPECTED = {
     # Pattern 2: remaining -= min_t(remaining, len) — inline min bounds the decrement.
     # Cat R suppressed when minuend appears in min/min_t RHS.
     'fp_R_inline_min':               'no_finding',
+    # Signed function parameter `ssize_t remaining` — _build_param_signed must
+    # add it to signed_vars so Cat R is suppressed (post-subtraction < 0 is valid).
+    'fp_R_signed_param':             'no_finding',
     # Fresh write to remaining between guard and subtraction — guard is stale.
     # Without staleness check: possibly_guarded=True (wrong).
     'bug_R_stale_guard_min':         {'cat': 'R', 'guarded': False},

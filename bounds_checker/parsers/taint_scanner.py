@@ -1082,6 +1082,46 @@ def _build_local_signed(fn_body, source):
                                          widths.get(name), unsigned)}
 
 
+def _build_param_signed(fn_body, source):
+    """
+    Names of plain scalar function parameters declared with a signed type.
+
+    Companion to _build_local_signed, which only scans `declaration` nodes
+    inside the function body.  Parameters live in the function definition's
+    parameter list (`parameter_declaration` nodes), so they are invisible to
+    _build_local_signed.  This matters for Cat R: `loff_t len` and `ssize_t n`
+    parameters should be excluded from Cat R's firing condition just like signed
+    locals are.
+
+    Only plain (non-pointer, non-array) parameters are included; pointer
+    parameters (`loff_t *off`) are excluded because the pointer itself is not a
+    candidate for the `-=` minuend.
+    """
+    result = set()
+    fn_node = fn_body.parent
+    if fn_node is None or fn_node.type != 'function_definition':
+        return result
+    declarator = fn_node.child_by_field_name('declarator')
+    if declarator is None:
+        return result
+    params_node = declarator.child_by_field_name('parameters')
+    if params_node is None:
+        return result
+    for child in params_node.children:
+        if child.type != 'parameter_declaration':
+            continue
+        type_node = child.child_by_field_name('type')
+        decl_node = child.child_by_field_name('declarator')
+        if type_node is None or decl_node is None:
+            continue
+        # Plain scalar only: `identifier`, not `pointer_declarator` or arrays.
+        if decl_node.type != 'identifier':
+            continue
+        if node_text(type_node, source).strip() in _SIGNED_TYPES:
+            result.add(node_text(decl_node, source))
+    return result
+
+
 def _build_local_unsigned(fn_body, source):
     """{name: bit width} for integer locals declared with an unsigned type."""
     out, conflict = {}, set()
@@ -1794,7 +1834,7 @@ def _scan_body(fn_name, fn_body, source, filepath, initial_taint=None,
 
     # Pre-build integer width map for Cat H narrowing detection.
     var_widths = _build_local_widths(fn_body, source)
-    signed_vars = _build_local_signed(fn_body, source)
+    signed_vars = _build_local_signed(fn_body, source) | _build_param_signed(fn_body, source)
 
     # Category J: scalar pointer parameters whose pointee value is set from
     # server-supplied data without adequate validation against the request size.
