@@ -889,6 +889,39 @@ void fp_R_outside_loop(struct pkt *p)
 }
 
 /*
+ * Not a Cat R (Pattern 1): subtrahend freshly capped to minuend via min_t.
+ * `step = min_t(unsigned int, len, remaining)` → step <= remaining.
+ * _find_underflow_guard second pass must credit this as 'min-cap' guard.
+ */
+void guarded_R_min_cap_sub(struct pkt *p)
+{
+	u8 *ptr = (u8 *)p;
+	unsigned int remaining = 256;
+	while (remaining > 0) {
+		u16 len = le16_to_cpu(*(u16 *)ptr);
+		u16 step = min_t(unsigned int, len, remaining);  /* step <= remaining */
+		remaining -= step;                                /* guarded */
+		ptr += sizeof(u16) + step;
+	}
+}
+
+/*
+ * Not a Cat R (Pattern 2): inline min on the RHS bounds the decrement.
+ * `remaining -= min_t(unsigned int, remaining, len)` can never underflow.
+ * Cat R must be suppressed when the minuend appears in a min/min_t RHS.
+ */
+void fp_R_inline_min(struct pkt *p)
+{
+	u8 *ptr = (u8 *)p;
+	unsigned int remaining = 256;
+	while (remaining > 0) {
+		u16 len = le16_to_cpu(*(u16 *)ptr);
+		remaining -= min_t(unsigned int, remaining, len);  /* safe: bounded by remaining */
+		ptr += sizeof(u16);
+	}
+}
+
+/*
  * Stale guard (minuend re-assigned): `remaining = new_rem` after the guard
  * replaces remaining with an unrelated value.  _find_underflow_guard must
  * detect the fresh write and NOT credit the guard.

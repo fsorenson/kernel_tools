@@ -22,8 +22,8 @@ Full category taxonomy, SMT properties, and Stage 2 prompt items: `bc_category_r
 - **Wire-struct provenance**: `_SERVER_RESPONSE_STRUCTS` and `_WIRE_STRUCT_MIN_BYTES` loaded from `data/wire_structs/*.yaml`; dual-use types in `dual_use_sizes` contribute only to size table, not response table.
 - **Output-parameter taint**: `_OUTPUT_TAINT_CALLS` dict maps function name → (arg_index, bit_width); covers `ceph_decode_*_safe` (arg 2, plain identifier) and `xdr_stream_decode_u*` (arg 1, address-of pointer).
 - **Cat J**: scalar pointer parameters (`unsigned int *`, `u32 *`, etc.) identified from function signature once per function via `_scalar_ptr_params()`; fires when `*ptr = tainted_value`.
-- **Cat K**: `_enclosing_loop()` walks parent chain; fires for `+= tainted_step` inside any loop without lower-bound guard. Unary `!` guards not yet recognised (need binary comparison).
-- **Cat R**: `_find_underflow_guard(fn_body, minuend_var, subtrahend_var, ...)` checks for cross-variable comparisons between both sides of the subtraction; fires for `-= tainted_len` inside any loop. Guards: early exit with `sub > min` / `min < sub`, or body-enclose with `sub <= min` / `min >= sub`. Non-compound form (`remaining = remaining - len`) is a known gap.
+- **Cat K**: `_enclosing_loop()` walks parent chain; fires for `+= tainted_step` inside any loop without lower-bound guard. Unary `!` guards credited via `_has_unary_not_on()`.
+- **Cat R**: `_find_underflow_guard(fn_body, minuend_var, subtrahend_var, ...)` checks for cross-variable comparisons, staleness (via `_fresh_writes`), and min-cap assignments (`subtrahend = min_t(T, minuend, ...)`). Fires for `-= tainted_len` inside any loop on unsigned minuend types. Non-compound `remaining = remaining - len` form and signed-parameter minuends are known gaps.
 - **L3**: Stage 1 detection deferred (cross-call formula comparison, no reuse by other categories); Stage 2 prompt items 15 and 2f cover it opportunistically.
 
 ## Scope
@@ -54,20 +54,21 @@ Full category taxonomy, SMT properties, and Stage 2 prompt items: `bc_category_r
 ## Active next steps
 
 1. **Category M** — `%s` over-read detection via format string parsing; fires when tainted non-NUL-terminated pointer reaches `%s` in printk/cifs_dbg.
-2. **Wider subsystem scans** — run full pipeline on `net/sunrpc`, `drivers/gpu/drm`, `net/wireless` with new taint sources and categories J/K/R active; evaluate Stage 2 findings.
-3. **Wider subsystem scans** — run full pipeline on `net/sunrpc`, `drivers/gpu/drm`, `net/wireless` with new taint sources and categories J/K/R active; evaluate Stage 2 findings.
-5. **Cat R signed-parameter gap** — `signed_vars` is built from local `declaration` nodes only; function parameters with signed types (`loff_t`, `ssize_t`, etc.) are not in `signed_vars`, so Cat R may fire on `param -= tainted_len` where `param` is a signed function argument. Stage 2 dismisses these as FP.
+2. **Investigate confirmed findings from sunrpc/wireless/drm scan** — handover writeup at `bc_runs/20261120_025925_sunrpc/handover_bugs.md`; top targets are `ioctl_private_iw_point`, `gss_read_proxy_verf`, `gssx_dec_option_array`, `pcl_alloc_write`, i915 pread/pwrite, lima, and the ATOMBIOS OOB-read class (~200 Cat E findings).
+3. **Cat R signed-parameter gap** — `signed_vars` is built from local `declaration` nodes only; function parameters with signed types (`loff_t`, `ssize_t`, etc.) are not in `signed_vars`, so Cat R may fire on `param -= tainted_len` where `param` is a signed function argument. Stage 2 dismisses these as FP; fix requires extending `_build_local_signed` to also scan `parameter_declaration` nodes.
+4. **Cat R non-compound form** — `remaining = remaining - len` (plain `=` with binary subtraction in RHS) is not detected; only `-=` is handled. Would need to pattern-match the RHS for `A - B` where A is a local and B is tainted.
 
 ## Constraints
 
 - Do NOT commit or push unless explicitly asked
 - Git commits: `Co-Authored-By: Claude Sonnet 4.6 (1M context) <noreply@anthropic.com>`
 - Update `bc_category_review_brief.md` whenever categories, SMT properties, or Stage 2 prompt items change
-- Test suite: `python3 tests/run_all.py` — excludes Stage 2 (API cost); 73/73 Stage 1 tests currently
+- Test suite: `python3 tests/run_all.py` — excludes Stage 2 (API cost); 75/75 Stage 1 tests currently
 - Config: `bc_config.yaml` in project root; output: `bc_runs/`
 
 ## Recently completed
 
+- **Cat R min-cap guard** — `_find_underflow_guard` second pass detects `subtrahend = min_t(T, minuend, ...)` (assignment or init_declarator, `line_lo <= stmt_line`); Pattern 2 inline min (`remaining -= min(remaining, len)`) suppressed at Cat R detection via `_r_rhs_min` check; 75/75 tests. Eliminated both FPs from sunrpc/wireless scan (`gss_read_proxy_verf`, `cfg80211_get_p2p_attr`).
 - **Cat R staleness fix** — `_find_underflow_guard` now checks `_fresh_writes` for both `minuend_var` and `subtrahend_var` between the guard statement and the subtraction; stale guards (e.g. `remaining = new_value` after `if (len > remaining)`) are no longer credited; 73/73 tests.
 - **Unary `!` guard recognition** — `_has_unary_not_on()` added; `if (!len) break` now credited as a lower-bound guard by `_find_guards_between`; prevents zero-step Cat K FPs and similar; 72/72 tests.
 - **Category R** — remaining-length underflow in loops: `remaining -= tainted_len` without cross-variable guard (`_find_underflow_guard`); detects 4 guard forms (early exit subtrahend-left/right, body-enclose subtrahend-left/right).

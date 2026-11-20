@@ -149,6 +149,12 @@ EXPECTED = {
     'guarded_R_body_enclose':        {'cat': 'R', 'guarded': True},
     # remaining -= len outside any loop — not a Cat R finding.
     'fp_R_outside_loop':             'no_finding',
+    # Pattern 1: step = min_t(len, remaining) before remaining -= step.
+    # _find_underflow_guard second pass credits min_t cap as a guard.
+    'guarded_R_min_cap_sub':         {'cat': 'R', 'guarded': True},
+    # Pattern 2: remaining -= min_t(remaining, len) — inline min bounds the decrement.
+    # Cat R suppressed when minuend appears in min/min_t RHS.
+    'fp_R_inline_min':               'no_finding',
     # Fresh write to remaining between guard and subtraction — guard is stale.
     # Without staleness check: possibly_guarded=True (wrong).
     'bug_R_stale_guard_min':         {'cat': 'R', 'guarded': False},

@@ -987,6 +987,52 @@ def _find_underflow_guard(fn_body, minuend_var, subtrahend_var, line_lo, line_hi
 
         return Guard(True, 'cross-var')
 
+    # Second pass: `subtrahend_var = min(subtrahend_var, minuend_var)` or
+    # `subtrahend_var = min_t(T, minuend_var, ...)` between line_lo and line_hi.
+    # Either form proves subtrahend_var <= minuend_var at the subtraction point.
+    # This handles patterns like:
+    #   length = min_t(unsigned int, inlen, PAGE_SIZE - offset);
+    #   inlen -= length;   /* safe: length ≤ inlen by construction */
+    # Covers both plain assignment and declaration with initializer.
+    for node in _walk(fn_body):
+        if node.type == 'assignment_expression':
+            if node_text(node.children[1], source) != '=':
+                continue
+            lhs_n = node.child_by_field_name('left')
+            rhs_n = node.child_by_field_name('right')
+        elif node.type == 'init_declarator':
+            lhs_n = node.child_by_field_name('declarator')
+            rhs_n = node.child_by_field_name('value')
+        else:
+            continue
+        if lhs_n is None or node_text(lhs_n, source) != subtrahend_var:
+            continue
+        stmt_line = node.start_point[0] + 1
+        # Include line_lo: when `step = min_t(len, remaining)` is the taint source,
+        # the min-cap and the taint originate at the same line.
+        if not (line_lo <= stmt_line < line_hi):
+            continue
+        if rhs_n is None or rhs_n.type != 'call_expression':
+            continue
+        fn_n = rhs_n.child_by_field_name('function')
+        if fn_n is None or node_text(fn_n, source) not in _CEILING_MACROS:
+            continue
+        # minuend_var must appear as one of the min/min_t arguments.
+        if not any(minuend_var in _names_in(a, source) for a in _arg_nodes(rhs_n)):
+            continue
+        if not _dominates(node, fn_body, line_hi):
+            continue
+        # Staleness: minuend_var freshly re-assigned after the cap invalidates the proof.
+        if labels is None:
+            labels = _label_lines(fn_body, source)
+        if fresh_min is None:
+            fresh_min = _fresh_writes(fn_body, {minuend_var}, source)
+        if any(stmt_line < wline < line_hi
+               and _write_reaches(w, fn_body, line_hi, {minuend_var}, source, labels)
+               for wline, w in fresh_min):
+            continue
+        return Guard(True, 'min-cap')
+
     return _NO_GUARD
 
 
@@ -2165,8 +2211,18 @@ def _scan_body(fn_name, fn_body, source, filepath, initial_taint=None,
                 # known gap. Outside loops, prop_underflow (Stage 1.7) covers it.
                 # Skipped for signed minuend types: a post-subtraction `< 0`
                 # check is a valid guard for signed types not modelled here.
+                # Skipped when RHS is min/min_t with the minuend as an argument:
+                #   `remaining -= min(remaining, len)` ≤ remaining, never underflows.
+                _r_rhs_min = (
+                    rhs is not None
+                    and rhs.type == 'call_expression'
+                    and (fn_r := rhs.child_by_field_name('function')) is not None
+                    and node_text(fn_r, source) in _CEILING_MACROS
+                    and any(lhs_var in _names_in(a, source) for a in _arg_nodes(rhs))
+                )
                 if (is_merge and assign_op == '-=' and lhs_var is not None
-                        and lhs_var not in signed_vars):
+                        and lhs_var not in signed_vars
+                        and not _r_rhs_min):
                     if _enclosing_loop(node, fn_body) is not None:
                         r_line     = node.start_point[0] + 1
                         taint_ln_r = tainted[ref]['line']
