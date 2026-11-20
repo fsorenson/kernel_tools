@@ -6,7 +6,7 @@ Static analysis tools for Linux kernel C. All tools use tree-sitter (no compilat
 
 | Tool | Entry point | Status | Description |
 |---|---|---|---|
-| `bounds_checker` | `bounds_checker/cli.py` | **Active** | 3-stage bounds/data-validation checker: taint scanner → Z3 SMT → LLM |
+| `bounds_checker` | `bounds_checker/cli.py` | **Active** | Multi-stage bounds/data-validation checker: taint scanner → caller enum → file classify → Z3 SMT → LLM |
 | `syntactic_lint` | `syntactic_lint/cli.py` | Stable | Fast local linter for syntactic bounds patterns; no taint table, no LLM |
 | `race_finder` | `main.py` → `race_finder/cli.py` | Prototype | Data race / TOCTOU finder: struct map → lock scan → async tag → TOCTOU → LLM |
 
