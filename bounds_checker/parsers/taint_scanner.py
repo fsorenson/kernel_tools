@@ -876,8 +876,16 @@ def _find_underflow_guard(fn_body, minuend_var, subtrahend_var, line_lo, line_hi
       if (minuend >= subtrahend) { ... } → body: min >= sub         ✓
       if (subtrahend <= minuend) { ... } → body: sub <= min         ✓
     while/for loop conditions are also credited when line_hi is in the body.
+
+    Staleness: a cross-variable guard is discarded when either minuend_var
+    or subtrahend_var is freshly re-assigned (via plain `=`) between the
+    guard statement and the subtraction — the proof no longer applies to
+    the new value.  Compound `-=`/`+=` transforms are not fresh writes.
     """
-    labels = None
+    labels    = None
+    fresh_sub = None   # _fresh_writes for subtrahend_var, built lazily
+    fresh_min = None   # _fresh_writes for minuend_var, built lazily
+
     for node in _walk(fn_body):
         if node.type not in ('if_statement', 'while_statement', 'for_statement'):
             continue
@@ -889,6 +897,8 @@ def _find_underflow_guard(fn_body, minuend_var, subtrahend_var, line_lo, line_hi
         if cond is None:
             continue
 
+        # Scan the condition for a cross-variable comparison.
+        guard_valid = False
         for n in _walk(cond):
             if n.type != 'binary_expression' or len(n.children) < 3:
                 continue
@@ -940,17 +950,42 @@ def _find_underflow_guard(fn_body, minuend_var, subtrahend_var, line_lo, line_hi
             if sub_on_left and min_on_right:
                 # sub OP min — early exit on `sub > min` leaves `sub <= min`.
                 if early    and op in ('>', '>='):
-                    return Guard(True, 'cross-var')
+                    guard_valid = True; break
                 # `if (sub < min) { remaining -= ...; }` — body has sub < min.
                 if encloses and op in ('<', '<='):
-                    return Guard(True, 'cross-var')
+                    guard_valid = True; break
             if min_on_left and sub_on_right:
                 # min OP sub — early exit on `min < sub` leaves `min >= sub`.
                 if early    and op in ('<', '<='):
-                    return Guard(True, 'cross-var')
+                    guard_valid = True; break
                 # `if (min >= sub) { remaining -= ...; }` — body has min >= sub.
                 if encloses and op in ('>', '>='):
-                    return Guard(True, 'cross-var')
+                    guard_valid = True; break
+
+        if not guard_valid:
+            continue
+
+        # Staleness check: a plain `=` write to either variable between this
+        # guard and the subtraction means the proved relationship no longer
+        # holds for the value that actually reaches the sink.
+        if labels is None:
+            labels = _label_lines(fn_body, source)
+        if fresh_sub is None:
+            fresh_sub = _fresh_writes(fn_body, {subtrahend_var}, source)
+        if fresh_min is None:
+            fresh_min = _fresh_writes(fn_body, {minuend_var}, source)
+        stale = (
+            any(stmt_line < wline < line_hi
+                and _write_reaches(w, fn_body, line_hi, {subtrahend_var}, source, labels)
+                for wline, w in fresh_sub)
+            or any(stmt_line < wline < line_hi
+                   and _write_reaches(w, fn_body, line_hi, {minuend_var}, source, labels)
+                   for wline, w in fresh_min)
+        )
+        if stale:
+            continue
+
+        return Guard(True, 'cross-var')
 
     return _NO_GUARD
 

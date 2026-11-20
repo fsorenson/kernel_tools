@@ -149,6 +149,9 @@ EXPECTED = {
     'guarded_R_body_enclose':        {'cat': 'R', 'guarded': True},
     # remaining -= len outside any loop — not a Cat R finding.
     'fp_R_outside_loop':             'no_finding',
+    # Fresh write to remaining between guard and subtraction — guard is stale.
+    # Without staleness check: possibly_guarded=True (wrong).
+    'bug_R_stale_guard_min':         {'cat': 'R', 'guarded': False},
 
     # ── Macro guard for taint categories (Cat B/C/E/F) ─────────────────────
     # ceph_decode_need(&p, end, count, bad) bounds count from above.

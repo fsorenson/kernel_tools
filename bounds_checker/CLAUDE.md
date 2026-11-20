@@ -55,7 +55,7 @@ Full category taxonomy, SMT properties, and Stage 2 prompt items: `bc_category_r
 
 1. **Category M** — `%s` over-read detection via format string parsing; fires when tainted non-NUL-terminated pointer reaches `%s` in printk/cifs_dbg.
 2. **Wider subsystem scans** — run full pipeline on `net/sunrpc`, `drivers/gpu/drm`, `net/wireless` with new taint sources and categories J/K/R active; evaluate Stage 2 findings.
-3. **Cat R staleness gap** — `_find_underflow_guard` does not check if `minuend_var` or `subtrahend_var` is re-assigned between the guard and the subtraction; a stale guard would yield a false `guarded=True`.
+3. **Wider subsystem scans** — run full pipeline on `net/sunrpc`, `drivers/gpu/drm`, `net/wireless` with new taint sources and categories J/K/R active; evaluate Stage 2 findings.
 5. **Cat R signed-parameter gap** — `signed_vars` is built from local `declaration` nodes only; function parameters with signed types (`loff_t`, `ssize_t`, etc.) are not in `signed_vars`, so Cat R may fire on `param -= tainted_len` where `param` is a signed function argument. Stage 2 dismisses these as FP.
 
 ## Constraints
@@ -63,11 +63,12 @@ Full category taxonomy, SMT properties, and Stage 2 prompt items: `bc_category_r
 - Do NOT commit or push unless explicitly asked
 - Git commits: `Co-Authored-By: Claude Sonnet 4.6 (1M context) <noreply@anthropic.com>`
 - Update `bc_category_review_brief.md` whenever categories, SMT properties, or Stage 2 prompt items change
-- Test suite: `python3 tests/run_all.py` — excludes Stage 2 (API cost); 72/72 Stage 1 tests currently
+- Test suite: `python3 tests/run_all.py` — excludes Stage 2 (API cost); 73/73 Stage 1 tests currently
 - Config: `bc_config.yaml` in project root; output: `bc_runs/`
 
 ## Recently completed
 
+- **Cat R staleness fix** — `_find_underflow_guard` now checks `_fresh_writes` for both `minuend_var` and `subtrahend_var` between the guard statement and the subtraction; stale guards (e.g. `remaining = new_value` after `if (len > remaining)`) are no longer credited; 73/73 tests.
 - **Unary `!` guard recognition** — `_has_unary_not_on()` added; `if (!len) break` now credited as a lower-bound guard by `_find_guards_between`; prevents zero-step Cat K FPs and similar; 72/72 tests.
 - **Category R** — remaining-length underflow in loops: `remaining -= tainted_len` without cross-variable guard (`_find_underflow_guard`); detects 4 guard forms (early exit subtrahend-left/right, body-enclose subtrahend-left/right).
 - **Category K** — `_enclosing_loop()` helper; fires for tainted `+=` inside loop without lower-bound guard (soft-lockup DoS).

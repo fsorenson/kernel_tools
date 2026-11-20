@@ -888,6 +888,26 @@ void fp_R_outside_loop(struct pkt *p)
 	(void)remaining;
 }
 
+/*
+ * Stale guard (minuend re-assigned): `remaining = new_rem` after the guard
+ * replaces remaining with an unrelated value.  _find_underflow_guard must
+ * detect the fresh write and NOT credit the guard.
+ * Without staleness checking this would be possibly_guarded=True.
+ */
+void bug_R_stale_guard_min(struct pkt *p, unsigned int new_rem)
+{
+	u8 *ptr = (u8 *)p;
+	unsigned int remaining = 256;
+	while (remaining > 0) {
+		u16 len = le16_to_cpu(*(u16 *)ptr);
+		if (len > remaining)
+			return;            /* guard on current remaining ... */
+		remaining = new_rem;   /* fresh write: remaining is now new_rem */
+		remaining -= len;      /* ... but subtraction uses new_rem — stale! */
+		ptr += sizeof(u16) + len;
+	}
+}
+
 /* ── Macro guard for taint categories (Cat B/C/E/F) ── */
 
 /*
