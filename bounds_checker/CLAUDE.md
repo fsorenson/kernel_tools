@@ -18,16 +18,17 @@ Full category taxonomy, SMT properties, and Stage 2 prompt items: `bc_category_r
 - **Cat H excludes error-code variable names**: `_ERROR_CODE_VARS` = {rc, ret, err, error, retval, result, status, r, rv, retcode}.
 - **NUL-term converters clear taint**: `_NUL_TERM_CONVERTERS` = {cifs_strndup_from_utf16, cifs_strndup_from_utf8}.
 - **Cat I direct-receiver vs sub-handler**: `not-parameter` in caller_context means locally-cast (real bug); `not-static` or `all_callers_guarded` informs Stage 2 via prompt 2e.
-- **Gap R/S (prop_underflow)**: Stage 1.7 misleadingly returns `safe` for unsigned subtraction underflow; Stage 2 prompt item 14 covers this.
+- **Cat R / prop_underflow**: Cat R (Stage 1) detects `remaining -= tainted_len` in loops via `_find_underflow_guard`; `prop_underflow` (Stage 1.7) covers the outside-loop form where the wrapped value reaches a downstream sink; Stage 2 prompt item 14 covers both.
 - **Wire-struct provenance**: `_SERVER_RESPONSE_STRUCTS` and `_WIRE_STRUCT_MIN_BYTES` loaded from `data/wire_structs/*.yaml`; dual-use types in `dual_use_sizes` contribute only to size table, not response table.
 - **Output-parameter taint**: `_OUTPUT_TAINT_CALLS` dict maps function name → (arg_index, bit_width); covers `ceph_decode_*_safe` (arg 2, plain identifier) and `xdr_stream_decode_u*` (arg 1, address-of pointer).
 - **Cat J**: scalar pointer parameters (`unsigned int *`, `u32 *`, etc.) identified from function signature once per function via `_scalar_ptr_params()`; fires when `*ptr = tainted_value`.
 - **Cat K**: `_enclosing_loop()` walks parent chain; fires for `+= tainted_step` inside any loop without lower-bound guard. Unary `!` guards not yet recognised (need binary comparison).
+- **Cat R**: `_find_underflow_guard(fn_body, minuend_var, subtrahend_var, ...)` checks for cross-variable comparisons between both sides of the subtraction; fires for `-= tainted_len` inside any loop. Guards: early exit with `sub > min` / `min < sub`, or body-enclose with `sub <= min` / `min >= sub`. Non-compound form (`remaining = remaining - len`) is a known gap.
 - **L3**: Stage 1 detection deferred (cross-call formula comparison, no reuse by other categories); Stage 2 prompt items 15 and 2f cover it opportunistically.
 
 ## Scope
 
-**In scope**: values tainted through scalar endian helpers (`le16_to_cpu` etc.) OR direct field reads from known server-response struct types (`_SERVER_RESPONSE_STRUCTS`), reaching memory, allocation, loop, shift, sign-conversion, or output-pointer sinks within one function or one call hop. Cat K (DoS/soft-lockup from zero-step loops) is in scope.
+**In scope**: values tainted through scalar endian helpers (`le16_to_cpu` etc.) OR direct field reads from known server-response struct types (`_SERVER_RESPONSE_STRUCTS`), reaching memory, allocation, loop, shift, sign-conversion, or output-pointer sinks within one function or one call hop. Cat K (DoS/soft-lockup from zero-step loops) and Cat R (remaining-length underflow in loops) are in scope.
 
 **Deliberately out of scope** (design boundaries, not temporary gaps):
 - Dual-use struct types (`smb2_hdr`, `smb2_pdu`) — type alone does not establish provenance
@@ -38,7 +39,7 @@ Full category taxonomy, SMT properties, and Stage 2 prompt items: `bc_category_r
 
 | Item | Prerequisite / blocker |
 |---|---|
-| **Gap R (remaining-length loop)** — `prop_underflow` covers Pattern 2 only; loop-body subtraction not visible at post-loop sink | Path encoder limitation |
+| ~~**Gap R (remaining-length loop)**~~ — **implemented as Category R** | Done |
 | **G3 (per-field coverage)** — currently struct-level infoleak only | Field-definition parsing needed |
 | **Category M** — `%s` over-read via printk/cifs_dbg | Format string parser |
 | **L3 Option B** — Stage 1 structural formula extraction (alloc stride vs write stride) | No reuse by other categories; Stage 2 prompt items 15/2f cover it for now |
@@ -53,21 +54,23 @@ Full category taxonomy, SMT properties, and Stage 2 prompt items: `bc_category_r
 ## Active next steps
 
 1. **Category M** — `%s` over-read detection via format string parsing; fires when tainted non-NUL-terminated pointer reaches `%s` in printk/cifs_dbg.
-2. **Gap R** — remaining-length loop: `remaining -= server_len` without lower-bound guard; path encoder limitation prevents detection at post-loop sink.
-3. **Unary `!` guard recognition** — `if (!len)` and `if (!count)` are common lower-bound guards not yet credited; fix `_find_guards_between` to handle `unary_expression` with `!`.
-4. **Wider subsystem scans** — run full pipeline on `net/sunrpc`, `drivers/gpu/drm`, `net/wireless` with new taint sources and categories J/K active; evaluate Stage 2 findings.
+2. **Unary `!` guard recognition** — `if (!len)` and `if (!count)` are common lower-bound guards not yet credited; fix `_find_guards_between` to handle `unary_expression` with `!`.
+3. **Wider subsystem scans** — run full pipeline on `net/sunrpc`, `drivers/gpu/drm`, `net/wireless` with new taint sources and categories J/K/R active; evaluate Stage 2 findings.
+4. **Cat R staleness gap** — `_find_underflow_guard` does not check if `minuend_var` or `subtrahend_var` is re-assigned between the guard and the subtraction; a stale guard would yield a false `guarded=True`.
+5. **Cat R signed-parameter gap** — `signed_vars` is built from local `declaration` nodes only; function parameters with signed types (`loff_t`, `ssize_t`, etc.) are not in `signed_vars`, so Cat R may fire on `param -= tainted_len` where `param` is a signed function argument. Stage 2 dismisses these as FP.
 
 ## Constraints
 
 - Do NOT commit or push unless explicitly asked
 - Git commits: `Co-Authored-By: Claude Sonnet 4.6 (1M context) <noreply@anthropic.com>`
 - Update `bc_category_review_brief.md` whenever categories, SMT properties, or Stage 2 prompt items change
-- Test suite: `python3 tests/run_all.py` — excludes Stage 2 (API cost); 65/65 Stage 1 tests currently
+- Test suite: `python3 tests/run_all.py` — excludes Stage 2 (API cost); 70/70 Stage 1 tests currently
 - Config: `bc_config.yaml` in project root; output: `bc_runs/`
 
 ## Recently completed
 
-- **Category K** — `_enclosing_loop()` helper; fires for tainted `+=` inside loop without lower-bound guard (soft-lockup DoS); 65/65 tests.
+- **Category R** — remaining-length underflow in loops: `remaining -= tainted_len` without cross-variable guard (`_find_underflow_guard`); detects 4 guard forms (early exit subtrahend-left/right, body-enclose subtrahend-left/right); 70/70 tests.
+- **Category K** — `_enclosing_loop()` helper; fires for tainted `+=` inside loop without lower-bound guard (soft-lockup DoS).
 - **Category J** — scalar output-pointer assignment detector; `_scalar_ptr_params()` from function signature; `*nbytes = tainted_value` pattern; 6 findings in smb2pdu.c.
 - **L3 Stage 2 coverage** — prompt items 15 and 2f ask LLM to check alloc/write formula mismatch opportunistically.
 - **Category I multi-cast/Gap P** — confirmed already done in alias Step 5; stale deferred entry removed.

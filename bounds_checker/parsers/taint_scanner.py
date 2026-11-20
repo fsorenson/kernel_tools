@@ -860,6 +860,101 @@ def _enclosing_loop(node, fn_body):
     return None
 
 
+def _find_underflow_guard(fn_body, minuend_var, subtrahend_var, line_lo, line_hi, source):
+    """
+    Return Guard(True, 'cross-var') if there is a guard between line_lo and
+    line_hi that proves subtrahend_var <= minuend_var, so that
+    `minuend_var -= subtrahend_var` cannot underflow unsigned.
+
+    Valid guards are relational comparisons involving BOTH variables on opposite
+    sides of an inequality, with control flow that makes the fallthrough (or
+    body) safe:
+      if (subtrahend > minuend)  <exit>  → fallthrough: sub <= min  ✓
+      if (subtrahend >= minuend) <exit>  → fallthrough: sub < min   ✓
+      if (minuend < subtrahend)  <exit>  → fallthrough: min >= sub  ✓
+      if (minuend <= subtrahend) <exit>  → fallthrough: min > sub   ✓
+      if (minuend >= subtrahend) { ... } → body: min >= sub         ✓
+      if (subtrahend <= minuend) { ... } → body: sub <= min         ✓
+    while/for loop conditions are also credited when line_hi is in the body.
+    """
+    labels = None
+    for node in _walk(fn_body):
+        if node.type not in ('if_statement', 'while_statement', 'for_statement'):
+            continue
+        stmt_line = node.start_point[0] + 1
+        if stmt_line <= line_lo or stmt_line >= line_hi:
+            continue
+
+        cond = node.child_by_field_name('condition')
+        if cond is None:
+            continue
+
+        for n in _walk(cond):
+            if n.type != 'binary_expression' or len(n.children) < 3:
+                continue
+            op = n.children[1].type
+            if op not in _GUARD_CMP_OPS:
+                continue
+            left, right = n.children[0], n.children[2]
+            left_names  = _names_compared(left,  source)
+            right_names = _names_compared(right, source)
+
+            sub_on_left  = subtrahend_var in left_names
+            min_on_right = minuend_var    in right_names
+            min_on_left  = minuend_var    in left_names
+            sub_on_right = subtrahend_var in right_names
+
+            # Both variables must appear on opposite sides.
+            if not ((sub_on_left and min_on_right) or (min_on_left and sub_on_right)):
+                continue
+
+            # Determine control flow: early exit or body-encloses line_hi.
+            if node.type == 'if_statement':
+                consequence = node.child_by_field_name('consequence')
+                alternative = node.child_by_field_name('alternative')
+                if labels is None:
+                    labels = _label_lines(fn_body, source)
+                early = ((consequence is not None
+                          and _has_terminal(consequence, source, labels, line_hi))
+                         or (alternative is not None
+                             and _has_terminal(alternative, source, labels, line_hi)))
+                encloses = any(b is not None
+                               and b.start_point[0] + 1 <= line_hi <= b.end_point[0] + 1
+                               for b in (consequence, alternative))
+                if not (early or encloses):
+                    continue
+            else:
+                # while_statement / for_statement: guard applies when sink is in body.
+                body = node.child_by_field_name('body')
+                if body is None:
+                    continue
+                if not (body.start_point[0] + 1 <= line_hi <= body.end_point[0] + 1):
+                    continue
+                early    = False
+                encloses = True
+
+            if not _dominates(node, fn_body, line_hi):
+                continue
+
+            # Check that direction + control-flow prove subtrahend <= minuend.
+            if sub_on_left and min_on_right:
+                # sub OP min — early exit on `sub > min` leaves `sub <= min`.
+                if early    and op in ('>', '>='):
+                    return Guard(True, 'cross-var')
+                # `if (sub < min) { remaining -= ...; }` — body has sub < min.
+                if encloses and op in ('<', '<='):
+                    return Guard(True, 'cross-var')
+            if min_on_left and sub_on_right:
+                # min OP sub — early exit on `min < sub` leaves `min >= sub`.
+                if early    and op in ('<', '<='):
+                    return Guard(True, 'cross-var')
+                # `if (min >= sub) { remaining -= ...; }` — body has min >= sub.
+                if encloses and op in ('>', '>='):
+                    return Guard(True, 'cross-var')
+
+    return _NO_GUARD
+
+
 # Guard macros that are called as standalone expression statements (not inside
 # an if_statement condition) and implicitly bound one of their arguments from
 # above by checking that it fits within a buffer before an error exit.
@@ -1994,6 +2089,50 @@ def _scan_body(fn_name, fn_body, source, filepath, initial_taint=None,
                                 f"{src_fn_k}()) used as loop step in "
                                 f"`{lhs_var} += {ref}` — if the server sends "
                                 f"zero the loop never advances (soft lockup)"
+                            ),
+                        })
+
+                # ── Category R: remaining-length underflow in loop ──
+                # `remaining -= tainted_len` inside a loop — if tainted_len >
+                # remaining the unsigned subtraction wraps to a huge value,
+                # causing an infinite loop or corrupted remaining accounting.
+                # Only fires for `-=` inside loops; a plain `=` form is a
+                # known gap. Outside loops, prop_underflow (Stage 1.7) covers it.
+                # Skipped for signed minuend types: a post-subtraction `< 0`
+                # check is a valid guard for signed types not modelled here.
+                if (is_merge and assign_op == '-=' and lhs_var is not None
+                        and lhs_var not in signed_vars):
+                    if _enclosing_loop(node, fn_body) is not None:
+                        r_line     = node.start_point[0] + 1
+                        taint_ln_r = tainted[ref]['line']
+                        guard_r = _find_underflow_guard(
+                            fn_body, lhs_var, ref, taint_ln_r, r_line, source,
+                        ) if taint_ln_r < r_line else _NO_GUARD
+                        src_fn_r = tainted[ref]['source_fn']
+                        findings.append({
+                            'function':        fn_name,
+                            'file':            str(filepath),
+                            'category':        'R',
+                            'severity':        'medium',
+                            'taint_source_fn': src_fn_r,
+                            'tainted_var':     ref,
+                            'taint_line':      taint_ln_r,
+                            'taint_snippet':   get_source_line(source, taint_ln_r),
+                            'sink_fn':         'remaining_underflow',
+                            'sink_line':       r_line,
+                            'sink_lines':      [r_line],
+                            'sink_snippet':    get_source_line(source, r_line),
+                            'sink_arg_index':  0,
+                            'sink_arg_role':   'remaining_decrement',
+                            'possibly_guarded': guard_r.found,
+                            'guard_kind':       guard_r.kind,
+                            'propagation':     'intra',
+                            'reason':          (
+                                f"server-supplied value {ref!r} (from "
+                                f"{src_fn_r}()) subtracted from {lhs_var!r} "
+                                f"inside a loop without a prior check that "
+                                f"{ref!r} <= {lhs_var!r} — unsigned underflow "
+                                f"wraps to a huge value"
                             ),
                         })
 

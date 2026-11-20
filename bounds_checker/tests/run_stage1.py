@@ -133,6 +133,19 @@ EXPECTED = {
     # len validated before *nbytes = len.
     'guarded_J_validated_output':    {'cat': 'J', 'guarded': True},
 
+    # ── Category R: remaining-length underflow in loop ───────────────────────
+    # `remaining -= len` in a loop, no cross-variable guard.
+    'bug_R_no_guard':                {'cat': 'R', 'guarded': False},
+    # `if (len > remaining) return` before the subtraction — subtrahend on
+    # left, early exit with '>'.
+    'guarded_R_exit_check':          {'cat': 'R', 'guarded': True},
+    # `if (remaining < len) return` — minuend on left, early exit with '<'.
+    'guarded_R_alt_form':            {'cat': 'R', 'guarded': True},
+    # subtraction inside `if (remaining >= len)` body.
+    'guarded_R_body_enclose':        {'cat': 'R', 'guarded': True},
+    # remaining -= len outside any loop — not a Cat R finding.
+    'fp_R_outside_loop':             'no_finding',
+
     # ── Macro guard for taint categories (Cat B/C/E/F) ─────────────────────
     # ceph_decode_need(&p, end, count, bad) bounds count from above.
     'guarded_B_ceph_decode_need':    {'cat': 'B', 'guarded': True},

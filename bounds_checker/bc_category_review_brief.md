@@ -68,6 +68,7 @@ actually used (a bare `memchr(buf, 0, len);` with no result check is not a guard
 | H (sign-conv) | declaration / assignment | Tainted unsigned value stored into a signed local of the **same width**; values with the MSB set become negative, bypassing `if (local > MAX)` ceiling checks.  Not emitted for conventional error-code variable names (`rc`, `ret`, `err`, etc.). |
 | L | `x << n` / `x >> n` | Tainted value used as the shift amount without a prior check that it is less than the type width — shifting by ≥ width is undefined behaviour in C |
 | I | `ptr->field` on a server-response struct | Field read from a known server-response struct pointer before a `sizeof(struct T)` or `sizeof(*ptr)` header size check; the read itself is OOB if the buffer is shorter than the struct.  Uses `_SERVER_RESPONSE_STRUCTS` provenance table.  `possibly_guarded=True` when a sizeof if-guard appears before the first field access.  Multi-cast variant (Gap P) deferred — requires alias analysis Step 5. |
+| R | `remaining -= tainted_len` inside a loop | Unsigned subtraction whose operand is server-supplied wraps to a huge value when `tainted_len > remaining`, causing an infinite loop or corrupted remaining accounting.  Guard: a cross-variable comparison involving both `remaining` and `tainted_len` (e.g. `if (tainted_len > remaining) return` or `if (remaining >= tainted_len) { ... }`).  Non-compound form (`remaining = remaining - len`) is a known gap.  `prop_underflow` (Stage 1.7) covers the outside-loop form. |
 
 ### Cross-function pass
 
@@ -118,14 +119,15 @@ worker pool before Stage 2 sees it.  The six properties it can decide:
 | `shift-bounds` | Can the shift amount reach or exceed the bit-width of the left operand? | Yes, when role is `shift_amount` (Cat L) |
 | `underflow` | Can an unsigned `A - B` subtraction wrap because `B > A`? | No — corrects the misleading `safe` verdict from `prop_negative` on unsigned subtraction results; surfaces a witness when wrap is possible, and `safe` when a floor guard provably prevents it |
 
-**Note on Gap R/S interaction:** `prop_negative` returns `safe: value is unsigned at the sink` for
+**Note on Cat R / prop_underflow interaction:** `prop_negative` returns `safe: value is unsigned at the sink` for
 any unsigned value — this is correct but misleading when the value was computed
 via unsigned subtraction.  `prop_underflow` detects `A - B` (including under
 integer-promotion wrapping like `Extract(n, 0, ZeroExt(A) - B)`) and poses
-`UGT(B, A)`.  This is satisfiable when no floor guard covers the case.  Gap R
-(remaining-length loop, where the subtraction is inside a loop and the loop
-body is clobbered by the path encoder) remains not-modelled — the path
-condition does not retain the subtraction structure across a loop back-edge.
+`UGT(B, A)`.  This is satisfiable when no floor guard covers the case.  Cat R
+(Stage 1) now detects the loop-body form (`remaining -= tainted_len` inside a
+loop) directly, using `_find_underflow_guard` to check for a cross-variable
+comparison guard.  `prop_underflow` (Stage 1.7) covers the outside-loop form
+where the subtraction result reaches a downstream sink.
 
 Properties that need a buffer size (how big is the destination of this `memcpy`,
 how many entries does this table have) are absent — guessing would convert a

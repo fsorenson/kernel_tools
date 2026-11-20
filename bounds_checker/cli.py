@@ -168,7 +168,7 @@ def main():
 
     # Stage 1: taint scan
     cats = set(cfg['categories'])
-    _TAINT_CATS = {'A', 'B', 'C', 'D', 'E', 'F', 'G1', 'G2', 'G3', 'H', 'I', 'J', 'K', 'L'}
+    _TAINT_CATS = {'A', 'B', 'C', 'D', 'E', 'F', 'G1', 'G2', 'G3', 'H', 'I', 'J', 'K', 'L', 'R'}
     if cats & _TAINT_CATS:
         active = ', '.join(sorted(cats & _TAINT_CATS))
         print(f"\n--- Stage 1: Taint Scanner (Cat {active}) ---")

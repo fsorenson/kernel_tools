@@ -773,6 +773,92 @@ void guarded_J_validated_output(struct pkt *p, unsigned int *nbytes, unsigned in
 	*nbytes = len;   /* guarded: len bounded before store */
 }
 
+/* ── Category R: remaining-length underflow in loop ── */
+
+/*
+ * Bug: server-supplied len subtracted from remaining inside a loop without
+ * checking len <= remaining first.  Unsigned underflow wraps remaining to
+ * a huge value, causing an infinite loop or corrupted accounting.
+ */
+void bug_R_no_guard(struct pkt *p)
+{
+	u8 *ptr = (u8 *)p;
+	unsigned int remaining = 256;
+	while (remaining > 0) {
+		u16 len = le16_to_cpu(*(u16 *)ptr);   /* server-supplied length */
+		ptr += sizeof(u16);
+		remaining -= len;                      /* Cat R: len may exceed remaining */
+		ptr += len;
+	}
+}
+
+/*
+ * Guarded: `if (len > remaining) return` before the subtraction.
+ * _find_underflow_guard must credit the cross-variable comparison (subtrahend
+ * on left, early exit with '>').
+ */
+void guarded_R_exit_check(struct pkt *p)
+{
+	u8 *ptr = (u8 *)p;
+	unsigned int remaining = 256;
+	while (remaining > 0) {
+		u16 len = le16_to_cpu(*(u16 *)ptr);   /* server-supplied length */
+		if (len > remaining)
+			return;                            /* guard: len > remaining → exit */
+		ptr += sizeof(u16);
+		remaining -= len;                      /* guarded */
+		ptr += len;
+	}
+}
+
+/*
+ * Guarded (alternative form): `if (remaining < len) return`.
+ * minuend on left, subtrahend on right, early exit with '<'.
+ */
+void guarded_R_alt_form(struct pkt *p)
+{
+	u8 *ptr = (u8 *)p;
+	unsigned int remaining = 256;
+	while (remaining > 0) {
+		u16 len = le16_to_cpu(*(u16 *)ptr);
+		if (remaining < len)
+			return;                            /* guard: remaining < len → exit */
+		remaining -= len;
+		ptr += sizeof(u16) + len;
+	}
+}
+
+/*
+ * Guarded (body-enclose form): subtraction lives inside `if (remaining >= len)`.
+ * minuend on left, subtrahend on right, body-encloses with '>='.
+ */
+void guarded_R_body_enclose(struct pkt *p)
+{
+	u8 *ptr = (u8 *)p;
+	unsigned int remaining = 256;
+	while (remaining > 0) {
+		u16 len = le16_to_cpu(*(u16 *)ptr);
+		if (remaining >= len) {
+			remaining -= len;                  /* guarded: inside body */
+			ptr += sizeof(u16) + len;
+		} else {
+			break;
+		}
+	}
+}
+
+/*
+ * Not a Cat R: remaining -= len is outside any loop.
+ * prop_underflow in Stage 1.7 covers the outside-loop case.
+ */
+void fp_R_outside_loop(struct pkt *p)
+{
+	u16 len = le16_to_cpu(p->count);
+	unsigned int remaining = 256;
+	remaining -= len;   /* no enclosing loop → no Cat R */
+	(void)remaining;
+}
+
 /* ── Macro guard for taint categories (Cat B/C/E/F) ── */
 
 /*
