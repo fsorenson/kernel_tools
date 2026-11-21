@@ -68,6 +68,15 @@ EXPECT = {
     # ── prop_underflow cases ─────────────────────────────────────────────
     'probe_underflow_sub':     'unsafe',   # total - 8 can wrap when total < 8
     'ctl_underflow_guarded':   'safe',     # if (total < 8) return guards subtraction
+    # ── Cat R (remaining-length underflow) cases from probe_stage1.c ─────
+    # Cross-variable guard (`if (len > remaining) return`) constrains the loop.
+    # protect_at_sink keeps `remaining` from being clobbered at the sink so the
+    # guard condition is still live when prop_cat_r_underflow runs.
+    'guarded_R_exit_check':    'safe',     # if (len > remaining) return → UNSAT
+    'guarded_R_alt_form':      'safe',     # if (remaining < len) return → UNSAT
+    'guarded_R_body_enclose':  'safe',     # if (remaining >= len) { -= } → UNSAT
+    'guarded_R_noncompound':   'safe',     # non-compound form, cross-var guard
+    'bug_R_stale_guard_min':   'unsafe',   # guard is stale (remaining re-assigned)
 }
 
 # Whether the clean answer retires (suppresses) the finding.
@@ -75,6 +84,11 @@ SUPPRESS = {
     'ctl_signed_div':      True,
     'ctl_offset_shrinks':  True,
     'fp_L_masked':         True,          # mask proves shift safe; finding retires
+    # Cat R guarded findings are retired, but their probe functions also have Cat K
+    # sibling findings (ptr += len) which are not-modelled and not retired.  SUPPRESS
+    # is function-granular, so we cannot assert suppression without false failures.
+    # The 'y' in the sup column of run_stage17.py output confirms retirement for the
+    # Cat R finding specifically, and the EXPECT table confirms the 'safe' verdict.
 }
 
 

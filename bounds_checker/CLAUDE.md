@@ -54,8 +54,8 @@ Full category taxonomy, SMT properties, and Stage 2 prompt items: `bc_category_r
 ## Active next steps
 
 1. **Category M** — `%s` over-read detection via format string parsing; fires when tainted non-NUL-terminated pointer reaches `%s` in printk/cifs_dbg.
-2. **Investigate confirmed findings from sunrpc/wireless/drm scan** — handover writeup at `bc_runs/20261120_025925_sunrpc/handover_bugs.md`; top targets are `ioctl_private_iw_point`, `gss_read_proxy_verf`, `gssx_dec_option_array`, `pcl_alloc_write`, i915 pread/pwrite, lima, and the ATOMBIOS OOB-read class (~200 Cat E findings).
-3. **Wider subsystem re-scan** — run the updated scanner (Cat R now fully covers compound, non-compound, signed-param, and min-cap patterns) over `net/sunrpc`, `drivers/gpu/drm`, `net/wireless` and compare against the previous run to measure FP reduction.
+2. **Wider full-pipeline scan** — run all categories (A–R) on a broader set of subsystems (`fs/nfs`, `net/bluetooth`, `drivers/gpu/drm` with Cat I YAML expanded) to generate the next batch of Stage 2 findings.
+3. **Wider full-pipeline scan** — run all categories (A–R) on a broader set of subsystems (`fs/nfs`, `net/bluetooth`, `drivers/gpu/drm` with Cat I YAML expanded) to generate the next batch of Stage 2 findings.
 
 ## Constraints
 
@@ -67,6 +67,7 @@ Full category taxonomy, SMT properties, and Stage 2 prompt items: `bc_category_r
 
 ## Recently completed
 
+- **Cat R Stage 1.7 loop-clobber fix** — `protect_at_sink` parameter added to `_Walker` and `build_path`; for Cat R, the minuend variable is excluded from the sink-line clobber so its constrained value from guard processing remains readable by `prop_cat_r_underflow`. Cross-var guarded Cat R findings now correctly retired (`safe` → suppressed). 5 new Stage 1.7 EXPECT entries; 46 agree / 6 disagree (pre-existing Cat H failures).
 - **Cat R non-compound form** — `_rhs_is_self_minus(rhs, lhs_var, source)` detects `remaining = remaining - len`; inline min-cap on the right operand suppressed via `_nc_rhs_min`; 79/79 tests.
 - **Cat R signed-parameter gap fixed** — `_build_param_signed(fn_body, source)` added; navigates to `fn_body.parent` function definition, collects plain scalar `parameter_declaration` nodes whose type is in `_SIGNED_TYPES` (identifier declarator only, not pointer); merged into `signed_vars` at scan time; 76/76 tests. Added `ssize_t`/`loff_t` typedefs to probe stubs.
 - **Cat R min-cap guard** — `_find_underflow_guard` second pass detects `subtrahend = min_t(T, minuend, ...)` (assignment or init_declarator, `line_lo <= stmt_line`); Pattern 2 inline min (`remaining -= min(remaining, len)`) suppressed at Cat R detection via `_r_rhs_min` check; 75/75 tests. Eliminated both FPs from sunrpc/wireless scan (`gss_read_proxy_verf`, `cfg80211_get_p2p_attr`).

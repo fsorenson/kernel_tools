@@ -576,11 +576,20 @@ def check_finding(finding, fn_body, source, timeout_ms=200, decl_types=None,
         types = field_types(c_path)
         var_map = var_types(fn_body.parent or fn_body, fn_body, source)
 
-    path = build_path(fn_body, source, finding['sink_line'], decl_types,
-                      types, var_map)
     cat  = finding['category']
     role = finding.get('sink_arg_role', '')
     kind = finding.get('guard_kind', '')
+
+    # For Cat R, protect the minuend from the sink-line clobber so that the
+    # loop-iteration value constrained by guard processing remains readable by
+    # prop_cat_r_underflow.  Without this, the minuend is a fresh unconstrained
+    # symbolic after the clobber, disconnected from the path conditions.
+    _r_protect = frozenset()
+    if cat == 'R' or role == 'remaining_decrement':
+        _r_protect = frozenset({finding['minuend_var']}) if finding.get('minuend_var') else frozenset()
+
+    path = build_path(fn_body, source, finding['sink_line'], decl_types,
+                      types, var_map, protect_at_sink=_r_protect)
 
     checks = []
     if cat == 'H' or role in ('narrowing_assignment', 'narrowed_value'):
@@ -591,10 +600,6 @@ def check_finding(finding, fn_body, source, timeout_ms=200, decl_types=None,
     elif cat == 'L' or role == 'shift_amount':
         checks.append(lambda: prop_shift_bounds(path, expr))
     elif cat == 'R' or role == 'remaining_decrement':
-        # The subtrahend (expr = identifier for tainted_var) and minuend
-        # (stored in finding['minuend_var']) are encoded separately because
-        # the compound `-=` RHS only contains the subtrahend, not the full
-        # `minuend - subtrahend` expression that prop_underflow needs.
         minuend_name = finding.get('minuend_var', '')
         if not minuend_name:
             return UNMODELLED

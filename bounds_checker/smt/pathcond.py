@@ -125,7 +125,7 @@ def _last_field(key):
 
 class _Walker:
     def __init__(self, fn_body, source, sink_line, decl_types,
-                 fields=None, var_types=None):
+                 fields=None, var_types=None, protect_at_sink=frozenset()):
         self.fn_body = fn_body
         self.source = source
         self.sink = sink_line
@@ -133,14 +133,19 @@ class _Walker:
         self.conditions = []
         self.guards = []
         self.labels = _label_lines(fn_body, source)
+        # Variable names that must NOT be clobbered when the sink statement is
+        # reached.  Used by Cat R so that the minuend's constrained value (from
+        # loop-condition and if-guard processing) survives to prop_cat_r_underflow.
+        self.protect_at_sink = frozenset(protect_at_sink)
 
     # -- helpers ----------------------------------------------------------
 
     def _text(self, node):
         return node_text(node, self.source)
 
-    def _clobber(self, node):
+    def _clobber(self, node, exclude=frozenset()):
         names, fields = _written(node, self.source)
+        names = names - exclude
         for name in names:
             self.enc.env.pop(name, None)
             self.enc.lost.add(name)
@@ -333,7 +338,9 @@ class _Walker:
                                    and not self._descends(stmt)):
                 # Anything this statement writes on the way to the sink is not
                 # being tracked, so it stops standing for a known value.
-                self._clobber(stmt)
+                # Protected names (Cat R minuend) are excluded so their
+                # constrained value from guard processing remains readable.
+                self._clobber(stmt, exclude=self.protect_at_sink)
                 self._short_circuit(stmt)
                 return True
             if self.stmt(stmt):
@@ -465,9 +472,9 @@ class _Walker:
 
 
 def build_path(fn_body, source, sink_line, decl_types=None,
-               fields=None, var_types=None):
+               fields=None, var_types=None, protect_at_sink=frozenset()):
     w = _Walker(fn_body, source, sink_line,
                 decl_types or build_decl_types(fn_body, source),
-                fields, var_types)
+                fields, var_types, protect_at_sink)
     w.block(fn_body)
     return Path(w.enc, w.conditions, w.guards)
