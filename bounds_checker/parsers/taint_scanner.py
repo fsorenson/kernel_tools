@@ -316,6 +316,109 @@ _STRING_UNSAFE_SINKS = {
 # Calls that establish a safe bounded-length search — constitute a guard for Cat D.
 _STRING_SAFE_CALLS = frozenset({'strnlen', 'memchr', 'memchr_inv'})
 
+# ---------------------------------------------------------------------------
+# Category M: %s over-read via format function (printk / cifs_dbg / seq_printf)
+# ---------------------------------------------------------------------------
+#
+# Maps function name → 0-based index of the format-string argument.
+# Any tainted pointer argument matching a bare `%s` (no .precision) is flagged.
+_FORMAT_SINK_FNS = {
+    # kernel printk family
+    'printk':              0,
+    'pr_err':              0,  'pr_warn':     0,  'pr_info':  0,
+    'pr_debug':            0,  'pr_notice':   0,  'pr_cont':  0,
+    # device-model helpers (dev, device first arg)
+    'dev_err':             1,  'dev_warn':    1,  'dev_info': 1,
+    'dev_dbg':             1,  'dev_notice':  1,
+    # netdev helpers
+    'netdev_err':          1,  'netdev_warn': 1,  'netdev_info': 1,
+    # Bluetooth
+    'bt_dev_err':          1,  'bt_dev_warn': 1,  'bt_dev_dbg': 1,
+    # CIFS/SMB logging macros
+    'cifs_dbg':            1,  'cifs_server_dbg': 2, 'cifs_tcon_dbg': 2,
+    # seq_file output
+    'seq_printf':          1,
+}
+
+
+def _percent_s_arg_indices(fmt: str) -> list:
+    """
+    Return the 0-based argument indices for each bare `%s` (no `.precision`)
+    in `fmt`.  Argument index counts all consumed format specifiers including
+    `*` width/precision.  `%%` is skipped.  `%.*s` and `%.Ns` are bounded
+    and excluded.  Other specifiers advance the counter but are not returned.
+    """
+    result = []
+    arg_idx = 0
+    i = 0
+    while i < len(fmt):
+        if fmt[i] != '%':
+            i += 1
+            continue
+        i += 1
+        if i >= len(fmt):
+            break
+        if fmt[i] == '%':     # literal %%
+            i += 1
+            continue
+        # flags: [0+- #'*]
+        while i < len(fmt) and fmt[i] in '0+- #\'':
+            i += 1
+        # width: * or digits
+        if i < len(fmt) and fmt[i] == '*':
+            arg_idx += 1      # `*` consumes an argument
+            i += 1
+        else:
+            while i < len(fmt) and fmt[i].isdigit():
+                i += 1
+        # precision: .* or .digits
+        has_precision = False
+        if i < len(fmt) and fmt[i] == '.':
+            has_precision = True
+            i += 1
+            if i < len(fmt) and fmt[i] == '*':
+                arg_idx += 1  # `.*` consumes an argument
+                i += 1
+            else:
+                while i < len(fmt) and fmt[i].isdigit():
+                    i += 1
+        # length modifier
+        while i < len(fmt) and fmt[i] in 'hlLzjt':
+            i += 1
+            if i < len(fmt) and fmt[i] in 'hl':
+                i += 1        # hh, ll
+        # specifier
+        if i < len(fmt):
+            if fmt[i] == 's' and not has_precision:
+                result.append(arg_idx)
+            arg_idx += 1
+            i += 1
+    return result
+
+
+def _extract_format_string(node, source) -> str:
+    """
+    Return the decoded string value of a string-literal node, or '' if the
+    node is not a string literal.  Handles simple C string escape sequences.
+    Adjacent string literal concatenation is handled by joining all
+    string_content children.
+    """
+    if node is None:
+        return ''
+    t = node.type
+    if t not in ('string_literal', 'concatenated_string'):
+        return ''
+    raw = node_text(node, source)
+    if not raw:
+        return ''
+    # Strip surrounding quotes (simple "..." or L"..." etc.)
+    # For concatenated strings, join all quoted segments.
+    import re
+    segments = re.findall(r'"((?:[^"\\]|\\.)*)"', raw)
+    joined = ''.join(segments)
+    # Minimal escape decoding — only need to track specifier positions
+    return joined
+
 # Variable names that conventionally hold error/return codes in kernel C.
 # Storing a server-supplied u32 in an `int rc` is intentional (error codes are
 # signed), so Cat H sign-conversion is suppressed for these names.
@@ -2456,6 +2559,60 @@ def _scan_body(fn_name, fn_body, source, filepath, initial_taint=None,
                                 f"passed to {callee}() (arg {d_arg_idx}) without "
                                 f"a prior strnlen() or memchr() to verify null "
                                 f"termination within packet bounds"
+                            ),
+                        })
+
+            # ── Category M: tainted pointer reaching `%s` in format string ──
+            #
+            # Fires when a server-supplied, potentially non-NUL-terminated
+            # pointer argument matches a bare `%s` (no .precision limit) in a
+            # format-sink call (printk, cifs_dbg, seq_printf, etc.).  Only
+            # 'pointer' taint kind is relevant — a tainted integer reaching %d
+            # is not an OOB read.
+            m_fmt_idx = _FORMAT_SINK_FNS.get(callee)
+            if m_fmt_idx is not None and m_fmt_idx < len(args):
+                fmt_str = _extract_format_string(args[m_fmt_idx], source)
+                if fmt_str:
+                    for m_rel_idx in _percent_s_arg_indices(fmt_str):
+                        m_abs_idx = m_fmt_idx + 1 + m_rel_idx
+                        if m_abs_idx >= len(args):
+                            continue
+                        m_arg = args[m_abs_idx]
+                        m_ref = _node_references_tainted_var(m_arg, source, tainted)
+                        if not m_ref:
+                            continue
+                        m_info = tainted[m_ref]
+                        if m_info['kind'] != 'pointer':
+                            continue
+                        m_taint_line = m_info['line']
+                        if m_taint_line >= call_line:
+                            continue
+                        m_guarded = _find_string_guard(
+                            fn_body, m_ref, m_taint_line, call_line, source,
+                        )
+                        findings.append({
+                            'function':        fn_name,
+                            'file':            str(filepath),
+                            'category':        'M',
+                            'severity':        'medium',
+                            'taint_source_fn': m_info['source_fn'],
+                            'tainted_var':     m_ref,
+                            'taint_line':      m_taint_line,
+                            'taint_snippet':   get_source_line(source, m_taint_line),
+                            'sink_fn':         callee,
+                            'sink_line':       call_line,
+                            'sink_lines':      [call_line],
+                            'sink_snippet':    get_source_line(source, call_line),
+                            'sink_arg_index':  m_abs_idx,
+                            'sink_arg_role':   'format_string_s',
+                            'propagation':     'intra',
+                            'possibly_guarded': m_guarded,
+                            'reason':          (
+                                f"pointer {m_ref!r} (from {m_info['source_fn']}()) "
+                                f"passed as `%s` argument to {callee}() without "
+                                f"a prior strnlen()/memchr() to verify NUL "
+                                f"termination — OOB slab read until first NUL "
+                                f"past the packet boundary"
                             ),
                         })
 

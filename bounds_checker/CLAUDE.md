@@ -53,7 +53,7 @@ Full category taxonomy, SMT properties, and Stage 2 prompt items: `bc_category_r
 
 ## Active next steps
 
-1. **Category M** — `%s` over-read detection via format string parsing; fires when tainted non-NUL-terminated pointer reaches `%s` in printk/cifs_dbg.
+1. **Wider full-pipeline scan** — run all categories (A–M, R) on additional subsystems; `fs/nfs` and `net/bluetooth` already done; consider `net/wireless`, `drivers/net`, `fs/ceph`.
 2. **Wider full-pipeline scan** — run all categories (A–R) on a broader set of subsystems (`fs/nfs`, `net/bluetooth`, `drivers/gpu/drm` with Cat I YAML expanded) to generate the next batch of Stage 2 findings.
 3. **Wider full-pipeline scan** — run all categories (A–R) on a broader set of subsystems (`fs/nfs`, `net/bluetooth`, `drivers/gpu/drm` with Cat I YAML expanded) to generate the next batch of Stage 2 findings.
 
@@ -62,11 +62,12 @@ Full category taxonomy, SMT properties, and Stage 2 prompt items: `bc_category_r
 - Do NOT commit or push unless explicitly asked
 - Git commits: `Co-Authored-By: Claude Sonnet 4.6 (1M context) <noreply@anthropic.com>`
 - Update `bc_category_review_brief.md` whenever categories, SMT properties, or Stage 2 prompt items change
-- Test suite: `python3 tests/run_all.py` — excludes Stage 2 (API cost); 79/79 Stage 1 tests currently
+- Test suite: `python3 tests/run_all.py` — excludes Stage 2 (API cost); 84/84 Stage 1 tests currently
 - Config: `bc_config.yaml` in project root; output: `bc_runs/`
 
 ## Recently completed
 
+- **Category M** — `%s` over-read via format string: `_FORMAT_SINK_FNS` table (printk/cifs_dbg/seq_printf/dev_err/…), `_percent_s_arg_indices(fmt)` parser, `_extract_format_string(node)` extractor; fires when pointer-kind taint reaches a bare `%s` (no `.precision`); uses `_find_string_guard` for strnlen/memchr guard credit. 84/84 tests. SMB client: 1 finding (`is_valid_oplock_break` / `cifs_dbg(FYI, "%s", pnotify->FileName)`).
 - **Cat R Stage 1.7 min-cap retirement** — `guard_kind='min-cap'` findings now retired directly at Stage 1.7: `_find_underflow_guard`'s second-pass proof is trusted without re-running the SMT (ITE truncation prevents Z3 from resolving the formula). `'min-cap': ('min-cap',)` added to `_BASIS_BY_KIND`; `SmtResult('safe', 'min-cap', ...)` returned immediately. Also added `min`/`min_t` ITE encoding to `encoder.py` (`_MIN_MACROS_2`/`_MIN_MACROS_3`) for general SMT benefit. 47/6 Stage 1.7 agree/disagree.
 - **Cat R Stage 1.7 loop-clobber fix** — `protect_at_sink` parameter added to `_Walker` and `build_path`; for Cat R, the minuend variable is excluded from the sink-line clobber so its constrained value from guard processing remains readable by `prop_cat_r_underflow`. Cross-var guarded Cat R findings now correctly retired (`safe` → suppressed). 5 new Stage 1.7 EXPECT entries; 46 agree / 6 disagree (pre-existing Cat H failures).
 - **Cat R non-compound form** — `_rhs_is_self_minus(rhs, lhs_var, source)` detects `remaining = remaining - len`; inline min-cap on the right operand suppressed via `_nc_rhs_min`; 79/79 tests.

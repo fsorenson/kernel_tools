@@ -77,6 +77,13 @@ extern long copy_from_user(void *dst, const void *src, size_t n);
 #define clamp_t(t, val, lo, hi) clamp(val, lo, hi)
 #define clamp_val(val, lo, hi)  clamp(val, lo, hi)
 
+/* format-string sinks (Cat M stubs) */
+extern void printk(const char *fmt, ...);
+extern void cifs_dbg(int level, const char *fmt, ...);
+extern void seq_printf(void *m, const char *fmt, ...);
+#define FYI 0
+#define VFS 1
+
 /*
  * Server-response struct stubs for provenance and Cat I tests.
  * smb2_read_rsp and smb2_err_rsp are in _SERVER_RESPONSE_STRUCTS.
@@ -1085,4 +1092,59 @@ void *bug_B_while_notbody(struct pkt *p)
 	while (count < 64)
 		count++;
 	return kmalloc(count * sizeof(struct entry), GFP_KERNEL);
+}
+
+/* ── Category M: tainted pointer reaching %s in format string ── */
+
+/*
+ * Bug: server-supplied pointer offset drives a pointer passed as %s to
+ * printk without NUL-termination guarantee.  OOB slab read until first NUL.
+ */
+void bug_M_printk_s(struct pkt *p, u8 *buf)
+{
+	u16 off = le16_to_cpu(p->offset);
+	u8 *name = buf + off;        /* pointer-kind taint */
+	printk("%s\n", name);        /* Cat M: name may not be NUL-terminated */
+}
+
+/*
+ * Bug: tainted pointer in cifs_dbg %s, format index 1 (after log level).
+ */
+void bug_M_cifs_dbg_s(struct pkt *p, u8 *buf)
+{
+	u16 off = le16_to_cpu(p->offset);
+	u8 *path = buf + off;
+	cifs_dbg(VFS, "path: %s\n", path);  /* Cat M */
+}
+
+/*
+ * Guarded: strnlen establishes NUL termination before the %s.
+ * _find_string_guard must credit the strnlen call.
+ */
+void guarded_M_strnlen(struct pkt *p, u8 *buf)
+{
+	u16 off = le16_to_cpu(p->offset);
+	u8 *name = buf + off;
+	if (strnlen((const char *)name, 256) >= 256)
+		return;                         /* guard: return value used */
+	printk("%s\n", name);               /* guarded */
+}
+
+/*
+ * Not a Cat M: bounded format `%.*s` with explicit length — cannot overread.
+ */
+void fp_M_bounded_format(struct pkt *p, u8 *buf)
+{
+	u16 off = le16_to_cpu(p->offset);
+	u8 *name = buf + off;
+	printk("%.*s\n", 32, name);    /* %.Ns is bounded — no Cat M */
+}
+
+/*
+ * Not a Cat M: tainted integer (not pointer) used as %d — not an OOB read.
+ */
+void fp_M_integer_not_pointer(struct pkt *p)
+{
+	u32 val = le32_to_cpu(p->size32);
+	printk("count: %d\n", val);   /* %d with integer taint — not Cat M */
 }

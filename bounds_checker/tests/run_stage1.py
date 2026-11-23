@@ -168,6 +168,18 @@ EXPECTED = {
     # Without staleness check: possibly_guarded=True (wrong).
     'bug_R_stale_guard_min':         {'cat': 'R', 'guarded': False},
 
+    # ── Category M: tainted pointer reaching %s in format string ──────────
+    # printk("%s", tainted_ptr) — pointer taint, no NUL-term guard.
+    'bug_M_printk_s':                {'cat': 'M', 'guarded': False},
+    # cifs_dbg(VFS, "..%s..", tainted_ptr) — format arg index 1.
+    'bug_M_cifs_dbg_s':              {'cat': 'M', 'guarded': False},
+    # strnlen before the %s — _find_string_guard credits the guard.
+    'guarded_M_strnlen':             {'cat': 'M', 'guarded': True},
+    # %.*s is bounded — no Cat M.
+    'fp_M_bounded_format':           'no_finding',
+    # integer taint reaching %d — not pointer, no Cat M.
+    'fp_M_integer_not_pointer':      'no_finding',
+
     # ── Macro guard for taint categories (Cat B/C/E/F) ─────────────────────
     # ceph_decode_need(&p, end, count, bad) bounds count from above.
     'guarded_B_ceph_decode_need':    {'cat': 'B', 'guarded': True},
