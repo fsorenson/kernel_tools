@@ -36,6 +36,14 @@ _TRANSPARENT = frozenset({
     'BUG_ON', 'READ_ONCE', 'WRITE_ONCE', 'ACCESS_ONCE',
 })
 
+# min/min_t: encode as ite(A <= B, A, B).  Gives Z3 enough information to prove
+# `result <= B` and `result <= A` without an explicit guard, which is what
+# Cat R's prop_cat_r_underflow needs to retire min-capped subtractions.
+# min_t(type, A, B) → use args[1] and args[2] (ignore type; usual_conversions
+# handles promotion).  min(A, B) → args[0] and args[1].
+_MIN_MACROS_2 = frozenset({'min', 'min_notrace'})
+_MIN_MACROS_3 = frozenset({'min_t', 'min_t_notrace'})
+
 # A field declared with one of these is on the wire or on disk by definition,
 # which is the same provenance le32_to_cpu() carries: the value is whatever the
 # far side chose to put there, and that is a genuine unknown rather than a gap
@@ -408,6 +416,20 @@ class Encoder:
             # The defining unknown: width is fixed by the accessor, value is
             # entirely the far side's choice.
             return self.fresh(f'{name}_val', _LE_READS[name], False)
+        if name in _MIN_MACROS_2 or name in _MIN_MACROS_3:
+            args_node = node.child_by_field_name('arguments')
+            all_args = [c for c in args_node.children if c.is_named] if args_node else []
+            # min_t(type, A, B) → operands are args[1] and args[2]
+            # min(A, B)         → operands are args[0] and args[1]
+            off = 1 if name in _MIN_MACROS_3 else 0
+            if len(all_args) >= off + 2:
+                a_val = self.encode(all_args[off])
+                b_val = self.encode(all_args[off + 1])
+                a_bv, b_bv, width, signed = usual_conversions(a_val, b_val)
+                cmp = (a_bv.bv <= b_bv.bv
+                       if signed else z3.ULE(a_bv.bv, b_bv.bv))
+                return Value(z3.If(cmp, a_bv.bv, b_bv.bv), width, signed,
+                             a_bv.guessed or b_bv.guessed)
         val = self.fresh(f'{name or "call"}_ret', INT_BITS, True, opaque=True)
         if name in _NONNEG_CALLS:
             self.facts.append(val.bv >= 0)

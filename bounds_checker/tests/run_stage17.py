@@ -77,6 +77,7 @@ EXPECT = {
     'guarded_R_body_enclose':  'safe',     # if (remaining >= len) { -= } → UNSAT
     'guarded_R_noncompound':   'safe',     # non-compound form, cross-var guard
     'bug_R_stale_guard_min':   'unsafe',   # guard is stale (remaining re-assigned)
+    'guarded_R_min_cap_sub':   'safe',     # step = min_t(len, remaining) → static trust
 }
 
 # Whether the clean answer retires (suppresses) the finding.

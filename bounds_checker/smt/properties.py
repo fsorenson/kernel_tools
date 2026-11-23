@@ -540,6 +540,7 @@ _BASIS_BY_KIND = {
     'upper-bound-only-signed': ('negative',),
     'covers-base-not-offset':  ('guard-transfer',),
     'stale-redefinition':      ('guard-transfer',),
+    'min-cap':                 ('min-cap',),   # static proof from _find_underflow_guard
 }
 
 _BASIS_BY_ROLE = {
@@ -603,6 +604,15 @@ def check_finding(finding, fn_body, source, timeout_ms=200, decl_types=None,
         minuend_name = finding.get('minuend_var', '')
         if not minuend_name:
             return UNMODELLED
+        if kind == 'min-cap':
+            # _find_underflow_guard already proved statically that the subtrahend
+            # was assigned from min_t(T, ..., minuend, ...) with dominance and no
+            # staleness.  Trust that proof directly instead of re-proving via SMT
+            # (the ITE encoding can hit Z3 difficulty when the declaration type
+            # truncates the min_t result, e.g. u16 step = min_t(u32, A, B)).
+            return SmtResult('safe', 'min-cap', {},
+                             'min-cap assignment proves subtrahend <= minuend (static)',
+                             True)
         checks.append(lambda: prop_cat_r_underflow(path, minuend_name, expr))
     else:
         if role == 'size_mul_overflow' or cat == 'B':
