@@ -166,7 +166,7 @@ Per-finding schema fields: `taint_is_server_supplied`, `bounds_check_present`,
 LLM verified the SMT witness is reachable), `real_bug`, `impact`, `symptom`,
 `suggested_fix`, `cve_pattern`, `notes`.
 
-The analysis task prompt carries 15 numbered items (plus sub-items) covering the
+The analysis task prompt carries 16 numbered items (plus sub-items) covering the
 main classes of reasoning error observed in practice:
 
 1. Taint is genuinely server-supplied (vs. a locally-built request)
@@ -185,6 +185,14 @@ main classes of reasoning error observed in practice:
     called after a dispatch loop that already validated the size (false positive).
     Key signals: does the function receive a typed pointer parameter vs. a raw buffer?
     Does the call site in the provided context perform a sizeof check before calling?
+2f. Allocation/write formula mismatch (L3) — opportunistic check for alloc formula
+    vs. write formula mismatch when function allocates a count-driven buffer and
+    immediately passes it to a callee.
+2g. Dispatch sub-handler check — applies when function signature is `(*hdev, void
+    *data, skb)` (HCI pattern) or function name follows a known dispatch family
+    (`hci_ev_*`, `hci_rp_*`, `hci_cc_*`, `nfsd4_*`).  If the dispatcher pre-validated
+    the initial struct bytes (see item 16), findings on fields of that struct are FPs
+    for ANY category; findings on subsequent skb-pull data must be assessed normally.
 3–11. Real bug, impact, symptom, suggested fix, CVE pattern, validation notes
 10. Caps vs. inflations — `if (x > limit) x = limit` reduces x, never inflates it
 11. `copy_to_user` with user-controlled size cap is self-limiting
@@ -200,6 +208,14 @@ main classes of reasoning error observed in practice:
     positive value when `server_len > remaining`; the SMT layer cannot flag the
     wrapped unsigned value as dangerous, so Stage 2 must check that
     `remaining >= server_len` was validated before the subtraction
+16. Dispatch-validated sub-handler (all categories) — when a function is registered
+    in a protocol dispatch table (HCI `hci_ev_table[]` with `HCI_EV_REQ`/`HCI_EV`
+    macros, Bluetooth mgmt table, NFSv4 compound op table), the dispatcher
+    pre-validates the minimum struct size before calling.  Findings on fields of the
+    initial `struct T *ev = data` cast are FPs across ALL categories because the
+    dispatcher guaranteed `sizeof(*ev)` bytes.  Findings on subsequent
+    `hci_ev_skb_pull()` pulls or remaining `skb` data are NOT covered and require
+    per-element validation in the handler.
 
 ---
 

@@ -1012,6 +1012,50 @@ Common false positive patterns in kernel taint analysis:
    buffer to `cifs_do_set_acl()` which wrote 6 + count×10 bytes via
    `posix_acl_to_cifs()` — a larger formula for any count.
 
+16. Dispatch-validated sub-handler (all categories): when this function is a
+   sub-handler registered in a protocol dispatch table, its data parameters
+   may have been pre-validated by the dispatcher before the call.  In that
+   case, findings on the initially-extracted typed struct fields are false
+   positives regardless of category — the dispatcher already proved those
+   bytes exist.
+
+   **Bluetooth HCI pattern**: the `hci_ev_*`, `hci_rp_*`, and `hci_cc_*`
+   families are called from the HCI event dispatch loop via `hci_ev_table[]`.
+   Before calling any handler, the dispatcher checks `skb->len >= ev->min_len`
+   and then calls `hci_ev_skb_pull(hdev, skb, event, ev->min_len)` to extract
+   exactly `min_len` bytes.  The handler receives `data` pointing to those
+   already-validated bytes and immediately casts them: `struct hci_ev_X *ev =
+   data;`.  Any Cat A/B/C/E/F/H/J/L finding on a field of that initial `ev`
+   struct (e.g., `ev->handle`, `ev->count`, `ev->status`) is a false positive
+   — the dispatcher guaranteed the buffer is at least `sizeof(*ev)` bytes.
+
+   The same logic applies to Bluetooth command-complete (`hci_cc_*`) and
+   mgmt handlers: the management dispatcher validates the payload length
+   against the handler's declared `min_len` before calling.
+
+   **NFSv4 compound op handlers**: individual op handlers (`nfsd4_read`,
+   `nfsd4_write`, etc.) receive arguments in `union nfsd4_op_u *u` that were
+   XDR-decoded and bounds-checked by the XDR decoder before dispatch.
+   Findings on fields of `u->X` are FPs if the XDR decode validated them.
+
+   **Signs this function is a dispatch sub-handler**:
+   (a) Signature: `(*hdev, void *data, struct sk_buff *skb)` and body begins
+       with `struct T *ev = data;` — the untyped-then-cast pattern is the tell.
+   (b) Function is `static` and registered in a dispatch table in the same
+       file (e.g., `HCI_EV(_op, _func, sizeof(struct T))`).
+   (c) Call site context (if provided) shows no per-call size check: the check
+       is inside the dispatcher, not at each call site.
+   (d) Function name matches the naming convention of a known dispatch family:
+       `hci_ev_*`, `hci_rp_*`, `hci_cc_*`, `nfsd4_*`.
+
+   **Scope of the dispatcher's guarantee**:
+   Safe: fields within the initial `struct T *ev = data` struct — the
+   dispatcher pulled and validated exactly `sizeof(*ev)` bytes.
+   NOT safe: data from SUBSEQUENT `hci_ev_skb_pull()` / `hci_cc_skb_pull()`
+   calls within the handler body, or operations on the remaining `skb`
+   bytes — these represent variable-length continuation data that the handler
+   must validate itself.  Findings on that data must be assessed normally.
+
 Respond only with the JSON object requested — no markdown fences, no prose.
 """
 
@@ -1165,6 +1209,23 @@ For each finding above, determine:
    alloc formula.  If so, add a separate `real_bug: true` finding with \
    impact `oob_write` and category `L3` in notes even if the scanner did \
    not flag it.
+
+2g. **Dispatch sub-handler check** (apply when ANY of these signals are \
+   present: function signature matches `(*hdev, void *data, struct sk_buff \
+   *skb)` and the body casts `data` to a typed struct; OR function name \
+   follows a dispatch family pattern like `hci_ev_*`, `hci_rp_*`, \
+   `hci_cc_*`, `nfsd4_*`; OR call site context shows the function is \
+   called from a dispatch table with no per-call size check): determine \
+   whether the dispatcher pre-validated the data buffer before calling. \
+   See system prompt item 16 for the full HCI and NFSD patterns. \
+   If pre-validation is confirmed: \
+   (a) Findings on fields of the initial cast struct (`struct T *ev = data; \
+       ev->field`) are **false positives** — set `real_bug: false`. \
+   (b) Findings on data from SUBSEQUENT `hci_ev_skb_pull()` calls within \
+       this function, or on operations against the remaining `skb` bytes, \
+       are NOT covered by the dispatcher's guarantee — assess those normally. \
+   State in `notes` which dispatcher mechanism (HCI dispatch min_len check, \
+   XDR decoder, mgmt length validation) established the guarantee.
 
 3. **Real bug**: combining the above, is this a genuine missing-validation bug?
 

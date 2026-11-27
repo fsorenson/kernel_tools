@@ -41,7 +41,7 @@ Full category taxonomy, SMT properties, and Stage 2 prompt items: `bc_category_r
 |---|---|
 | **G3 (per-field coverage)** — currently struct-level infoleak only; would narrow FPs but adds few TPs | Field-definition parsing; low priority |
 | **L3 Option B** — Stage 1 alloc-formula vs. write-formula mismatch (the NFSD CVE-2026-99362 class) | Multi-function taint tracking; architectural change; Stage 2 prompt items 15/2f cover it opportunistically |
-| **Bluetooth HCI dispatch handlers** — `hci_ev_*`, `hci_rp_*` receive pre-validated data; confirmed 0 real bugs in bt scan | Need Stage 2 prompt item 13 (dispatcher pattern) first to avoid FP flood |
+| **Bluetooth HCI dispatch handlers** — `hci_ev_*`, `hci_rp_*` receive pre-validated data; Stage 2 prompt item 16 (2g) now covers this; re-scan to confirm FP reduction | None — item 16 implemented |
 | **Missing allocators** — `kzalloc_flex`, `kvzalloc`, `kcalloc_node` not in `DANGEROUS_SINKS` | Trivial addition; small payoff |
 
 ## Known guard gaps
@@ -53,7 +53,7 @@ Full category taxonomy, SMT properties, and Stage 2 prompt items: `bc_category_r
 ## Active next steps
 
 1. **Full-pipeline scan of `drivers/net` / `fs/ceph`** — previous Cat-M-only scan found nothing there but showed 38 Cat R + 218 Cat K + large Cat F counts. Run full pipeline with Stage 2 to surface real bugs.
-2. **Stage 2 prompt item 13 (dispatcher pattern)** — teach the LLM to recognize dispatch-layer validation (`HCI_EV_REQ`, `nfsd4_sequence()` pre-checks) and dismiss downstream FPs. One session, reduces LLM budget for Bluetooth/NFSD scans.
+2. **Re-scan `net/bluetooth`** — Stage 2 prompt item 16 (dispatch sub-handler pattern) now implemented. Re-run to confirm FP reduction vs. the 46-finding bt scan; watch for regression on the 2 real bugs (`hci_cmd_status_evt`, `hci_recv_event_data`).
 3. **Missing allocators** — add `kzalloc_flex`, `kvzalloc`, `kcalloc_node` to `DANGEROUS_SINKS`. Trivial; small payoff improvement.
 
 **Tool completeness note**: the tool is near the boundary of what single-function + one-hop taint analysis can achieve. The class of bugs it cannot catch (L3-style indirect control: server value affects code path, which corrupts state, which causes later write to overflow) requires true interprocedural analysis — a multi-session architectural change, not an incremental addition.
@@ -72,4 +72,5 @@ Full category taxonomy, SMT properties, and Stage 2 prompt items: `bc_category_r
 - **Cat R complete**: non-compound form (`_rhs_is_self_minus`), signed-param gap (`_build_param_signed`), min-cap guard (second pass in `_find_underflow_guard`), staleness check, Stage 1.7 loop-clobber fix (`protect_at_sink`), Stage 1.7 min-cap retirement (static trust). All cross-var guarded Cat R findings now retire at Stage 1.7.
 - **Unary `!` guard recognition** — `_has_unary_not_on()`; credited as lower-bound guard by `_find_guards_between`.
 - **Categories I–K, J, L** — all implemented; details in git log.
-- **Scan results**: `fs/smb/client` (82 real bugs, full-pipeline), `fs/nfs` (7 real bugs), `net/wireless`+`drivers/gpu/drm`+`net/sunrpc` (477 real bugs), `net/bluetooth` (0 real bugs — dispatch-layer gap confirmed). Handover writeups in respective `bc_runs/` directories.
+- **Stage 2 prompt item 16 (2g)** — dispatch-validated sub-handler pattern: `hci_ev_*`/`hci_rp_*`/`hci_cc_*` and `nfsd4_*` handlers receive pre-validated typed data from the dispatcher; findings on initial struct fields are FPs across ALL categories. Task item 2g triggers on function signature and naming convention.
+- **Scan results**: `fs/smb/client` (82 real bugs, full-pipeline), `fs/nfs` (7 real bugs), `net/wireless`+`drivers/gpu/drm`+`net/sunrpc` (477 real bugs), `net/bluetooth` (2 real bugs, dispatch-layer gap now addressed by item 16). Handover writeups in respective `bc_runs/` directories.
