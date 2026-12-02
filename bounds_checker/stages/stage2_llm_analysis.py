@@ -62,6 +62,13 @@ _IMPACT_CHOICES = (
     'stack_overflow', 'info_disclosure', 'none'
 )
 
+# SKB tail/head expansion sinks: tainted len → BUG_ON panic when len > tailroom/headroom.
+# Not allocators — ZERO_SIZE_PTR logic does not apply; the concern is len > skb capacity.
+_SKB_EXPAND_SINKS = frozenset({
+    'skb_put', '__skb_put', 'skb_put_data', '__skb_put_data',
+    'skb_push', '__skb_push',
+})
+
 
 # ---------------------------------------------------------------------------
 # Batched analysis helpers
@@ -1142,6 +1149,18 @@ For each finding above, determine:
    destination, struct field assignment) then panics.  A missing \
    lower-bound check (`if (size == 0)` or `if (size < sizeof(*p))`) is \
    a real bug even when the upper bound is correctly validated.
+   Exception: `alloc_skb`/`netdev_alloc_skb`/`napi_alloc_skb` do NOT \
+   return ZERO_SIZE_PTR for size=0 — they allocate an skb with zero \
+   tailroom, which is a different failure mode (a subsequent skb_put \
+   will panic). The upper-bound check (size <= MTU or driver max) is \
+   still required; apply the standard counterexample test.
+   For Cat B findings where `sink_fn` is `skb_put`/`__skb_put`/ \
+   `skb_push`/`__skb_push`: these are NOT allocators.  The concern is \
+   that `len > skb_tailroom(skb)` triggers a BUG_ON kernel panic.  The \
+   ZERO_SIZE_PTR analysis does not apply.  Real bug if the server- \
+   supplied len is not bounded against skb tailroom or a fixed constant \
+   that guarantees adequate room.  False positive if a min() cap or \
+   size check ensures len fits within the pre-allocated skb headroom.
 
 2b. **SMT witness reachability** (only when the finding carries \
    "SMT: COUNTEREXAMPLE"): the solver produced a concrete assignment of \
@@ -1446,6 +1465,22 @@ def _format_findings(findings):
                 f"or from a user-supplied struct), it must be validated against the "
                 f"destination buffer length before the copy.  False positive if the "
                 f"size comes from a kernel-internal, already-validated source.\n"
+            )
+        elif f.get('sink_arg_role') == 'size' and f.get('sink_fn') in _SKB_EXPAND_SINKS:
+            expand_dir = 'tail' if 'put' in f['sink_fn'] else 'head'
+            tailroom = 'skb_tailroom(skb)' if expand_dir == 'tail' else 'skb_headroom(skb)'
+            entry += (
+                f"    SKB expand: {f['sink_fn']}(skb, len)  len arg {f['sink_arg_index']}  "
+                f"line {f['sink_line']}\n"
+                f"    Sink snippet:   {f['sink_snippet']}\n"
+                f"    Note: {f['sink_fn']}() advances the skb {expand_dir} pointer by "
+                f"{f['tainted_var']}; it panics via BUG_ON if {f['tainted_var']} > "
+                f"{tailroom}.  This is NOT an allocator — ZERO_SIZE_PTR analysis "
+                f"does not apply.  Real bug if the server-supplied length is not "
+                f"bounded against {tailroom} (or a fixed constant that guarantees "
+                f"the skb was allocated with sufficient room) before the call.  "
+                f"False positive if a min() cap or prior size check ensures "
+                f"{f['tainted_var']} <= constant <= (skb capacity - headers).\n"
             )
         elif f.get('sink_arg_role') == 'size':
             entry += (

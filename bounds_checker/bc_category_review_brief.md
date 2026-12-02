@@ -56,7 +56,7 @@ actually used (a bare `memchr(buf, 0, len);` with no result check is not a guard
 | Cat | Sink | Description |
 |---|---|---|
 | A | `memcpy`/`memmove`/`memset`/`copy_{to,from}_user` etc. | Tainted value reaches a pointer or length argument of a memory operation |
-| B | `kmalloc`/`kzalloc`/`kcalloc`/`kmalloc_array`/`vmalloc`/`devm_*` etc. | Tainted value reaches an allocation size argument |
+| B | `kmalloc`/`kzalloc`/`kcalloc`/`kmalloc_array`/`kvmalloc`/`kvzalloc`/`kvcalloc`/`kvmalloc_array`/`kcalloc_node`/`vmalloc`/`devm_*`/`alloc_skb`/`netdev_alloc_skb`/`napi_alloc_skb`/`dev_alloc_skb` etc. | Tainted value reaches an allocation size argument; also covers `skb_put`/`skb_push`/`__skb_put`/`__skb_push` (tainted len → BUG_ON panic when len > skb tailroom/headroom) and `skb_put_data`/`__skb_put_data` (size + pointer args) |
 | B (OVF) | Same allocators | Size argument is a `*` or `+` expression with a tainted operand and no safe-overflow wrapper; emitted as a separate finding with `overflow=True` |
 | C | `arr[idx]` | Tainted value used as an array subscript |
 | D | `strlen`/`strlcpy`/`strcat`/`kstrdup` | String function applied to a buffer derived via tainted offset arithmetic, with no prior `strnlen`/`memchr` *whose return value is checked* that establishes a terminator in bounds |

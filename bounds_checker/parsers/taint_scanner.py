@@ -160,6 +160,23 @@ DANGEROUS_SINKS = {
     'kcalloc':           {'size_args': [0, 1], 'alloc': True, 'is_counted': True},
     'kmalloc_array':     {'size_args': [0, 1], 'alloc': True, 'is_counted': True},
     'devm_kcalloc':      {'size_args': [1, 2], 'alloc': True, 'is_counted': True},
+    'kcalloc_node':      {'size_args': [0, 1], 'alloc': True, 'is_counted': True},
+    'kvcalloc':          {'size_args': [0, 1], 'alloc': True, 'is_counted': True},
+    'kvmalloc_array':    {'size_args': [0, 1], 'alloc': True, 'is_counted': True},
+    # SKB allocators — size arg controls the data area; treated as Cat B
+    'alloc_skb':             {'size_args': [0], 'alloc': True},
+    'netdev_alloc_skb':      {'size_args': [1], 'alloc': True},
+    'dev_alloc_skb':         {'size_args': [0], 'alloc': True},
+    '__dev_alloc_skb':       {'size_args': [0], 'alloc': True},
+    '__netdev_alloc_skb':    {'size_args': [1], 'alloc': True},
+    'napi_alloc_skb':        {'size_args': [1], 'alloc': True},
+    # SKB expansion sinks — tainted len panics via BUG_ON when len > tailroom/headroom
+    'skb_put':               {'size_args': [1]},
+    'skb_push':              {'size_args': [1]},
+    '__skb_put':             {'size_args': [1]},
+    '__skb_push':            {'size_args': [1]},
+    'skb_put_data':          {'size_args': [2], 'ptr_args': [1]},
+    '__skb_put_data':        {'size_args': [2], 'ptr_args': [1]},
 }
 
 _ALLOC_FNS = frozenset(k for k, v in DANGEROUS_SINKS.items() if v.get('alloc'))
