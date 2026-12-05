@@ -282,10 +282,10 @@ def run(cfg, run_dir, stage1_output, verbose=False, debug=False, thinking_budget
             auto_reason = (
                 file_context.get('auto_fp_reason', '')
                 if fc_encoder and file_context else
-                'Function builds a request buffer '
-                '(detected request-builder call in body). '
-                'Taint sources are locally-constructed values, '
-                'not server-supplied data.'
+                'Function is on the write/send side '
+                '(detected request-builder or driver TX-path call in body). '
+                'Taint sources are locally-constructed values or hardware '
+                'TX-status fields, not data received from a remote peer.'
             )
             result = {
                 'assessment':    'false_positive',

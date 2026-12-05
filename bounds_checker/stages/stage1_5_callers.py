@@ -26,13 +26,16 @@ from bounds_checker.parsers.taint_scanner import _find_guards_between, _has_size
 # Constants
 # ---------------------------------------------------------------------------
 
-# Functions whose presence in a function body indicate the function is BUILDING
-# a request (not parsing a server response).  Any finding in such a function is
-# a false positive — the taint source is a locally-constructed value that passed
-# through an endian helper, not data received from a server.
+# Functions whose presence in a function body indicate the function is on the
+# WRITE / SEND side — either building an outgoing request or processing a TX
+# completion — not parsing a server response.  Any finding in such a function
+# is a false positive: taint sources are locally-constructed values or
+# hardware TX-status fields, not data received from a remote peer.
 #
-# Conservative: only add functions that are unambiguously write-side helpers
-# with no plausible use inside a response-parsing function.
+# Conservative: only add functions that are unambiguously write-side with no
+# plausible use inside an RX / response-parsing function.
+#
+# Class 1 — Protocol request builders (SMB/NFS)
 _REQUEST_BUILDER_CALLS = frozenset({
     # SMB/CIFS request allocation
     'smb2_plain_req_init',
@@ -42,6 +45,45 @@ _REQUEST_BUILDER_CALLS = frozenset({
     'encode_compound_hdr',   # starts an NFSv4 compound request
     'encode_op_hdr',         # adds an operation to an NFS4 request
 })
+
+# Class 2 — Network driver TX-path indicators.
+# Verified against the drivers/net scan: none of these appear in the body
+# of a function that the LLM confirmed as a real bug.
+#
+# Excluded (appear in combined RX/TX interrupt handlers with real bugs):
+#   dev_kfree_skb_irq, dev_consume_skb_irq  — also used in RX error paths
+#   netif_wake_queue                         — called in combined intr handlers
+#   ieee80211_tx_info_clear_status           — appears in TX feedback parsers
+_DRIVER_TX_PATH_CALLS = frozenset({
+    # TX queue restart — called only when unblocking the per-queue TX ring;
+    # does not involve hardware-supplied completion data.
+    # Verified: 0 real-bug functions call this in the drivers/net scan.
+    'netif_tx_wake_queue',
+    # mac80211 TX status reporting — the driver calls these to PUSH status TO
+    # mac80211 after the hardware response has already been parsed; the calls
+    # themselves do not receive untrusted data.
+    # Verified: 0 real-bug functions in the drivers/net scan call any of these.
+    'ieee80211_tx_status',
+    'ieee80211_tx_status_irqsafe',
+    'ieee80211_tx_status_ni',
+    'ieee80211_tx_status_skb',
+    'ieee80211_tx_status_noskb',
+    'ieee80211_tx_status_ext',
+    'ieee80211_free_txskb',       # SKB lifecycle after TX completion
+    # mt76 family TX status check
+    'mt76_tx_status_check',
+    #
+    # EXCLUDED — appear in real-bug functions that process hardware responses:
+    #   netdev_tx_completed_queue — in ibmvnic_complete_tx (real OOB bug)
+    #   netdev_sent_queue         — same concern (completion paths)
+    #   dev_kfree_skb_irq         — also used in RX error/drop paths
+    #   dev_consume_skb_irq       — same
+    #   netif_wake_queue          — appears in combined RX+TX interrupt handlers
+    #   ieee80211_tx_info_clear_status — appears in TX feedback parsers with bugs
+})
+
+# Union used by _fn_is_write_path() — covers both classes.
+_WRITE_PATH_CALLS = _REQUEST_BUILDER_CALLS | _DRIVER_TX_PATH_CALLS
 
 # Node types that represent a type specifier or qualifier — not a variable name.
 _TYPE_NODE_TYPES = frozenset({
@@ -606,20 +648,26 @@ def annotate_cat_i_findings(findings, paths):
 _OMIT_FROM_SITE = frozenset({'arg_names'})   # frozensets are not JSON-safe
 
 
-def _fn_calls_request_builder(fn_body, source):
+def _fn_is_write_path(fn_body, source):
     """
-    Return True if any call in fn_body is to a known request-builder indicator.
+    Return True if fn_body contains a call to a known write-side indicator —
+    either a protocol request builder (SMB/NFS) or a driver TX-path function.
 
-    Walking the full body is cheap and conservative — if the function allocates
-    or initialises a request buffer, all its findings are false positives.
+    Walking the full body is cheap and conservative.  Both classes result in
+    the same verdict: the function is on the send side, not the receive side,
+    so its findings are false positives.
     """
     for node in _walk(fn_body):
         if node.type != 'call_expression':
             continue
         fn_id = next((c for c in node.children if c.type == 'identifier'), None)
-        if fn_id and node_text(fn_id, source) in _REQUEST_BUILDER_CALLS:
+        if fn_id and node_text(fn_id, source) in _WRITE_PATH_CALLS:
             return True
     return False
+
+
+# Keep the old name as an alias so external callers aren't broken.
+_fn_calls_request_builder = _fn_is_write_path
 
 
 def annotate_findings(findings, paths):
@@ -696,7 +744,7 @@ def annotate_findings(findings, paths):
         fn_def  = fn_info['node']
         fn_body = fn_info['body']
 
-        if _fn_calls_request_builder(fn_body, source):
+        if _fn_is_write_path(fn_body, source):
             finding['is_request_builder'] = True
 
         if not is_static_fn(fn_def, source):
@@ -795,18 +843,18 @@ def run(cfg, run_dir, stage1_output, verbose=False):
         if f.get('category') == 'I'
         and f.get('caller_context', {}).get('all_callers_guarded')
     )
-    # Count unique functions tagged as request builders (not individual findings)
-    req_builder_fns = {
+    # Count unique functions tagged as write-side (request builders or TX path)
+    write_path_fns = {
         (f['function'], f['file'])
         for f in findings if f.get('is_request_builder')
     }
-    n_req_builder = len(req_builder_fns)
+    n_write_path = len(write_path_fns)
 
     print(f"Stage 1.5: {n_det} annotated "
           f"({n_guarded} fully guarded, {n_not_static} non-static)")
-    if n_req_builder:
-        print(f"Stage 1.5: {n_req_builder} function(s) flagged as request builders "
-              f"— will be skipped by Stage 2")
+    if n_write_path:
+        print(f"Stage 1.5: {n_write_path} function(s) flagged as write-side "
+              f"(request builder or driver TX path) — will be skipped by Stage 2")
     if n_cat_i_det or n_cat_i_guarded:
         print(f"Stage 1.5 Cat I: {n_cat_i_det} caller-checked"
               f" ({n_cat_i_guarded} all-callers-guarded)")
@@ -817,7 +865,7 @@ def run(cfg, run_dir, stage1_output, verbose=False):
         'findings_annotated':          n_det,
         'all_callers_guarded':         n_guarded,
         'not_static':                  n_not_static,
-        'request_builder_fns':         n_req_builder,
+        'write_path_fns':               n_write_path,
         'cat_i_caller_checked':        n_cat_i_det,
         'cat_i_all_callers_guarded':   n_cat_i_guarded,
         'total_findings':              len(findings),
