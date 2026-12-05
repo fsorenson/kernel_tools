@@ -3,8 +3,12 @@
 A static analyzer for Linux kernel C (tree-sitter, no compilation).
 
 **Stage 1** is a per-function taint/pattern scanner with a one-hop cross-function
-pass.  **Stage 1.7** refines surviving findings with a Z3 SMT solver.  **Stage 2**
-sends the refined set to an LLM for adjudication.
+pass.  **Stage 1.5** annotates findings in static functions with call-site context
+and pre-filters write-side functions before Stage 2 sees them.  **Stage 1.6** runs
+one LLM call per unique source file to classify its role (request encoder vs.
+response parser) and inject protocol context.  **Stage 1.7** refines surviving
+findings with a Z3 SMT solver.  **Stage 2** sends the refined set to an LLM for
+adjudication.
 
 ---
 
@@ -105,6 +109,43 @@ suffices).
 
 ---
 
+## Stage 1.5: caller annotation and write-side pre-filter
+
+Two passes run after Stage 1, before Stage 1.7:
+
+**Write-side pre-filter** (`_WRITE_PATH_CALLS`): if any call in a function body
+matches a known write-side indicator, every finding in that function is tagged
+`is_request_builder=True` and auto-dismissed by Stage 2 without an LLM call.
+Two classes of indicator:
+
+- *Protocol request builders* (`_REQUEST_BUILDER_CALLS`): `smb2_plain_req_init`,
+  `cifs_buf_get`, `cifs_small_buf_get`, `encode_compound_hdr`, `encode_op_hdr`.
+  These only appear inside functions that BUILD an outgoing request; tainted
+  values are locally-constructed, not server-supplied.
+
+- *Driver TX-path indicators* (`_DRIVER_TX_PATH_CALLS`): `netif_tx_wake_queue`,
+  `ieee80211_tx_status` family (6 variants), `ieee80211_free_txskb`,
+  `mt76_tx_status_check`.  Verified against the `drivers/net` scan: 0
+  real-bug functions call any of these in their own body.  Excluded from
+  the set after finding false suppressions: `netdev_tx_completed_queue`,
+  `netdev_sent_queue` (appear in TX completion handlers that also parse
+  hardware responses), `netif_wake_queue` (simple, in combined RX+TX
+  interrupt handlers), `dev_kfree_skb_irq`, `dev_consume_skb_irq`,
+  `ieee80211_tx_info_clear_status`.
+
+**Caller enumeration** (static functions only): for each static function's
+findings, all direct call sites are located and each is checked for a guard
+on the tainted parameter before the call.  Result: `caller_context` with
+`all_callers_guarded` (true/false), call-site count, and per-site guard
+detail.  Stage 2 uses `all_callers_guarded=true` to dismiss (item 2d).
+
+**Cat I caller check**: a parallel pass for Cat I findings checks whether
+the caller performs a `sizeof(*ptr)` guard before calling the static function,
+establishing whether the function is a direct-receiver (real bug) or a
+dispatch sub-handler (false positive).
+
+---
+
 ## Stage 1.7: SMT refinement
 
 Z3 (bitvector arithmetic, not integer) is run on each surviving finding in a
@@ -172,7 +213,9 @@ main classes of reasoning error observed in practice:
 1. Taint is genuinely server-supplied (vs. a locally-built request)
 2. Bounds check present and sufficient (and callee postcondition analysis)
 2a. Counterexample test (mandatory for every finding; includes `size=0` / ZERO_SIZE_PTR
-    check for Cat B)
+    check for Cat B kmalloc-family sinks; skb allocators do not return ZERO_SIZE_PTR
+    but alloc an skb with 0 tailroom instead; `skb_put`/`skb_push` sinks panic via
+    BUG_ON when len > tailroom, not via NULL deref)
 2b. SMT witness reachability
 2c. Packet-relative bounds check — `count * sizeof(element) <= received_size`,
     not just `count <= MAX` (the SMT layer cannot see buffer sizes)
@@ -235,33 +278,6 @@ main classes of reasoning error observed in practice:
 
   *Single-cast form now implemented* (see Cat I in the category table above).
 
-- **Category J** — server-reported transfer count not validated against the
-  requested length.  The taint IS seeded (e.g., `written = le16_to_cpu(smb->Count)`)
-  but never reaches a memory sink — the value goes to inode accounting, a warning,
-  or a result out-param.  The sink model has no hook for "value returned to caller
-  without an upper-bound check against the original request size."
-
-- **Category K** — zero-length TLV / infinite loop.  Loop advancement
-  `offset += tainted_len` where `tainted_len == 0` never advances, causing a
-  soft lockup.  Missing guard: `if (tainted_len == 0) return -EINVAL` or
-  `if (tainted_len < MIN_HEADER)`.  Not a memory-safety finding — a DoS
-  finding — so a scope decision (does this tool want DoS findings?) is needed
-  before implementing.  Intra-procedural, detectable with the current taint model.
-
-- **Category M** — `%s` over-read via printk/cifs_dbg/seq_printf.  Passing a
-  tainted, potentially non-NUL-terminated pointer to `%s` causes an OOB slab
-  read.  Requires parsing format strings to match `%s` positions to their
-  arguments.  Lower priority: many tainted `%s` pointers are from
-  `cifs_strndup_from_utf16()` output (already suppressed as NUL-terminated), and
-  most kernel debug logging (`cifs_dbg(FYI, ...)`) does not expose data to
-  userspace.
-
-- **Stage 1.5** — caller enumeration for `needs_validation` findings.  For
-  findings where Stage 2 cannot determine safety from the function body alone,
-  enumerate direct callers and extract any guards applied to the tainted parameter
-  before the call.  Addresses cases like `__smb2_calc_size()` where every call
-  site validates `shdr->Command` but Stage 2 only sees the callee.
-
 - **L3 / allocation-formula vs write-formula mismatch** — caller sizes a buffer
   with formula A (e.g., POSIX xattr layout); callee writes it with formula B
   (CIFS wire layout, larger).  Neither formula is wrong internally; the defect is
@@ -269,6 +285,10 @@ main classes of reasoning error observed in practice:
   Stage 1 detection deferred (requires cross-call formula comparison — no current
   reuse by other categories).  Stage 2 prompt items 15 and 2f ask the LLM to
   check the pattern opportunistically when it sees allocation + callee with count.
+
+Previously listed here and now implemented: **Category J** (scalar output pointer
+write), **Category K** (zero-step loop DoS), **Category M** (`%s` over-read via
+format string taint), **Stage 1.5** (caller enumeration + write-side pre-filter).
 
 ---
 
@@ -280,12 +300,11 @@ main classes of reasoning error observed in practice:
   functions often validate before passing further.  The higher-value change is
   Stage 1.5 (upward caller enumeration), not deeper callee following.
 
-- **Guards established more than one frame up the call stack** — when every
-  caller of an internal helper validates the tainted parameter before calling,
-  Stage 2 cannot see that context and reports `needs_validation`.  This is the
-  highest-value precision improvement in the queue: **Stage 1.5** (deferred,
-  see above) addresses it by enumerating callers and checking their guard
-  conditions.
+- **Guards established more than one frame up the call stack** — Stage 1.5
+  now enumerates direct callers of static functions and checks for per-site
+  guards.  When every call site guards the tainted parameter, Stage 2 dismisses
+  the finding (item 2d).  Remaining gap: guards established two or more frames
+  up (the caller's caller validates, but Stage 1.5 only looks one hop upward).
 
 ## What is deliberately out of scope (current)
 
