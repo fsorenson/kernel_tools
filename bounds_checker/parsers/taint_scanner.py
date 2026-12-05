@@ -154,8 +154,11 @@ DANGEROUS_SINKS = {
     'kmalloc_node':      {'size_args': [0], 'alloc': True},
     'kzalloc_node':      {'size_args': [0], 'alloc': True},
     'krealloc':          {'size_args': [1], 'alloc': True},
+    'krealloc_array':    {'size_args': [1, 2], 'alloc': True, 'is_counted': True},
     'devm_kmalloc':      {'size_args': [1], 'alloc': True},
     'devm_kzalloc':      {'size_args': [1], 'alloc': True},
+    'devm_krealloc':     {'size_args': [2], 'alloc': True},
+    'devm_krealloc_array': {'size_args': [2, 3], 'alloc': True, 'is_counted': True},
     # Two-argument allocators (count × element size): both args are relevant
     'kcalloc':           {'size_args': [0, 1], 'alloc': True, 'is_counted': True},
     'kmalloc_array':     {'size_args': [0, 1], 'alloc': True, 'is_counted': True},
@@ -165,6 +168,7 @@ DANGEROUS_SINKS = {
     'kvmalloc_array':    {'size_args': [0, 1], 'alloc': True, 'is_counted': True},
     # SKB allocators — size arg controls the data area; treated as Cat B
     'alloc_skb':             {'size_args': [0], 'alloc': True},
+    '__alloc_skb':           {'size_args': [0], 'alloc': True},
     'netdev_alloc_skb':      {'size_args': [1], 'alloc': True},
     'dev_alloc_skb':         {'size_args': [0], 'alloc': True},
     '__dev_alloc_skb':       {'size_args': [0], 'alloc': True},
