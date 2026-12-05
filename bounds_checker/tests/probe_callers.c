@@ -1,5 +1,5 @@
 /*
- * Stage 1.5 caller enumeration probe.
+ * Stage 1.5 caller enumeration + write-side pre-filter probe.
  *
  * Contains one static function (static_helper) with exactly two callers:
  * one that guards the argument before the call and one that does not.
@@ -72,4 +72,38 @@ void caller_d_guarded(struct hdr *h)
 	if (len > 1024)
 		return;
 	all_guarded_helper(h);
+}
+
+/* ── Write-side pre-filter: driver TX-path indicator ── */
+
+/*
+ * Stub for ieee80211_tx_status_irqsafe — a mac80211 TX status reporting
+ * function that only appears in wireless driver TX completion paths.
+ * Its presence in a function body marks the function as write-side.
+ */
+struct ieee80211_hw;
+struct sk_buff;
+extern void ieee80211_tx_status_irqsafe(struct ieee80211_hw *hw,
+                                         struct sk_buff *skb);
+
+/*
+ * This function both reads a tainted field (would generate a Cat B finding)
+ * AND calls ieee80211_tx_status_irqsafe — a confirmed TX-path indicator.
+ * _fn_is_write_path() must return True; annotate_findings() must set
+ * is_request_builder=True on all its findings.
+ */
+static void *tx_path_with_taint(struct hdr *h, struct ieee80211_hw *hw,
+                                 struct sk_buff *skb)
+{
+	u16 len = le16_to_cpu(h->len);
+	ieee80211_tx_status_irqsafe(hw, skb);  /* TX-path indicator */
+	return kmalloc(len, GFP_KERNEL);       /* tainted size — finding generated */
+}
+
+/*
+ * Caller exists so tx_path_with_taint is reachable; keeps the probe valid.
+ */
+void tx_path_caller(struct hdr *h, struct ieee80211_hw *hw, struct sk_buff *skb)
+{
+	tx_path_with_taint(h, hw, skb);
 }

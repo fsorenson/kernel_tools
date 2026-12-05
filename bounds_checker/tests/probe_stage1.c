@@ -55,7 +55,25 @@ extern u32 le32_to_cpu(u32);
 extern void *kmalloc(size_t size, int flags);
 extern void *kzalloc(size_t size, int flags);
 extern void *kmalloc_array(size_t n, size_t size, int flags);
+extern void *kvcalloc(size_t n, size_t size, int flags);
 extern void  kfree(void *);
+
+/* skb type stubs (minimal) */
+struct sk_buff { int len; int tail; };
+struct net_device;
+
+/* skb allocators — tainted size → Cat B */
+extern struct sk_buff *alloc_skb(unsigned int size, int gfp);
+extern struct sk_buff *netdev_alloc_skb(struct net_device *dev, unsigned int len);
+
+/* skb expansion sinks — tainted len → Cat B (BUG_ON if len > tailroom) */
+extern void *skb_put(struct sk_buff *skb, unsigned int len);
+extern void *__skb_put(struct sk_buff *skb, unsigned int len);
+extern void *skb_push(struct sk_buff *skb, unsigned int len);
+extern void *skb_put_data(struct sk_buff *skb, const void *data, unsigned int len);
+
+/* hardware RX descriptor stub for skb tests */
+struct hw_rx_desc { __le16 pkt_len; __le16 count; };
 
 /* memory operation sinks */
 extern void *memcpy(void *dst, const void *src, size_t n);
@@ -162,6 +180,66 @@ void *fp_B_kmalloc_array(struct pkt *p)
 {
 	u16 count = le16_to_cpu(p->count);
 	return kmalloc_array(count, sizeof(struct entry), GFP_KERNEL);
+}
+
+/* ── skb expansion sinks (Cat B): tainted len → skb_put/skb_push ── */
+
+/*
+ * Bug: hardware-supplied packet length passed directly to skb_put.
+ * skb_put() triggers BUG_ON if len > skb_tailroom(skb) — a compromised or
+ * buggy NIC sending a large pkt_len causes a kernel panic.
+ */
+void bug_B_skb_put(struct hw_rx_desc *hw, struct sk_buff *skb)
+{
+	u16 len = le16_to_cpu(hw->pkt_len);
+	skb_put(skb, len);     /* Cat B: len > tailroom → BUG_ON */
+}
+
+/*
+ * Guarded: len is capped via min() before skb_put.
+ * min(len, 1500) establishes an upper-bound ceiling; scanner credits this
+ * as a guard.  Real question for Stage 2: is 1500 <= pre-allocated tailroom?
+ */
+void guarded_B_skb_put_min(struct hw_rx_desc *hw, struct sk_buff *skb)
+{
+	u16 len = le16_to_cpu(hw->pkt_len);
+	len = min(len, (u16)1500);
+	skb_put(skb, len);     /* guarded: bounded by min() */
+}
+
+/*
+ * Bug: hardware-supplied length passed to alloc_skb (skb allocator, Cat B).
+ * alloc_skb(0, ...) produces an skb with 0 tailroom; alloc_skb(huge, ...)
+ * triggers OOM.  Neither case is guarded here.
+ */
+struct sk_buff *bug_B_alloc_skb(struct hw_rx_desc *hw)
+{
+	u16 pkt_len = le16_to_cpu(hw->pkt_len);
+	return alloc_skb(pkt_len, GFP_KERNEL);
+}
+
+/*
+ * Bug: netdev_alloc_skb with hardware-supplied length (size is arg 1).
+ * Same concern as alloc_skb — no upper-bound check on pkt_len.
+ */
+struct sk_buff *bug_B_netdev_alloc_skb(struct net_device *dev,
+                                        struct hw_rx_desc *hw)
+{
+	u16 pkt_len = le16_to_cpu(hw->pkt_len);
+	return netdev_alloc_skb(dev, pkt_len);
+}
+
+/* ── kvcalloc: counted allocator with server-supplied count (Cat B) ── */
+
+/*
+ * Bug: kvcalloc with server-supplied count — same concern as kcalloc.
+ * Both count (arg 0) and element size (arg 1) are in size_args; here
+ * count is tainted.
+ */
+void *bug_B_kvcalloc(struct pkt *p)
+{
+	u16 count = le16_to_cpu(p->count);
+	return kvcalloc(count, sizeof(struct entry), GFP_KERNEL);
 }
 
 /* ── Category C: tainted value → array subscript ── */

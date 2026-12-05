@@ -17,7 +17,7 @@ from bounds_checker.parsers.taint_scanner import scan_files
 from bounds_checker.stages.stage1_5_callers import (
     find_call_sites, is_static_fn,
     fn_param_names, identify_taint_param, annotate_with_guards,
-    annotate_findings,
+    annotate_findings, _fn_is_write_path,
 )
 
 PROBE = Path(__file__).parent / 'probe_callers.c'
@@ -140,6 +140,34 @@ def run():
     ctx_ns = ns.get('caller_context', {})
     check('ns ctx.determinable', ctx_ns.get('determinable'), False)
     check('ns ctx.reason',       ctx_ns.get('reason'),       'not-static')
+
+    # ── Step D: write-side pre-filter (_fn_is_write_path) ───────────────────
+    # tx_path_with_taint calls ieee80211_tx_status_irqsafe — a confirmed
+    # TX-path indicator.  _fn_is_write_path() must return True.
+    tx_fn = fns.get('tx_path_with_taint')
+    if tx_fn is None:
+        print('FAIL  tx_path_with_taint not found in probe')
+        bad += 1
+        total += 1
+    else:
+        check('tx_path_with_taint is_write_path',
+              _fn_is_write_path(tx_fn['body'], source), True)
+
+    # static_helper calls kmalloc (not a TX indicator) — must NOT be flagged.
+    sh_fn = fns.get('static_helper')
+    if sh_fn:
+        check('static_helper is_write_path (should be False)',
+              _fn_is_write_path(sh_fn['body'], source), False)
+
+    # annotate_findings must tag tx_path_with_taint findings as is_request_builder.
+    tx_findings = [f for f in all_findings if f['function'] == 'tx_path_with_taint']
+    if not tx_findings:
+        print('FAIL  no findings for tx_path_with_taint (expected Cat B)')
+        bad += 1
+        total += 1
+    else:
+        check('tx_path is_request_builder',
+              all(f.get('is_request_builder') for f in tx_findings), True)
 
     print(f'\n{total - bad} pass, {bad} fail')
     return 1 if bad else 0

@@ -44,6 +44,20 @@ EXPECTED = {
     # server-supplied and unvalidated even though the multiplication is safe.
     'fp_B_kmalloc_array':           {'cat': 'B', 'guarded': False},
 
+    # ── skb expansion sinks (Cat B) ─────────────────────────────────────────
+    # skb_put(skb, hw_len) with no guard — len > tailroom → BUG_ON panic.
+    'bug_B_skb_put':                {'cat': 'B', 'guarded': False},
+    # min(len, 1500) caps len before skb_put — scanner credits as guard.
+    'guarded_B_skb_put_min':        {'cat': 'B', 'guarded': True},
+    # alloc_skb(hw_len, ...) with no upper-bound check on packet length.
+    'bug_B_alloc_skb':              {'cat': 'B', 'guarded': False},
+    # netdev_alloc_skb(dev, hw_len) — size is arg 1; unvalidated hw length.
+    'bug_B_netdev_alloc_skb':       {'cat': 'B', 'guarded': False},
+
+    # ── kvcalloc: new counted allocator variant (Cat B) ─────────────────────
+    # kvcalloc(tainted_count, sizeof(T), gfp) — count is unvalidated.
+    'bug_B_kvcalloc':               {'cat': 'B', 'guarded': False},
+
     # ── Category C ──────────────────────────────────────────────────────────
     'bug_C_subscript':              {'cat': 'C', 'guarded': False},
     'guarded_C_bounded':            {'cat': 'C', 'guarded': True},
